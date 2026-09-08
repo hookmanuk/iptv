@@ -30,28 +30,32 @@ class SystemChannel {
     }
   }
 
-  /// Asks the host what frame rate [url] is encoded at, or null when it cannot
-  /// be worked out. The Android player reports no frame rate of its own, so the
-  /// host reads it from the stream's own container.
-  static Future<double?> streamFrameRate(
-    String url,
-    Map<String, String> headers,
-  ) async {
-    if (!isSupported()) return null;
+  /// The refresh rates the display offers at its current resolution, which is
+  /// what the viewer is offered to choose from. Empty where the host cannot
+  /// switch modes at all.
+  static Future<List<double>> displayRefreshRates() async {
+    if (!isSupported()) return const [];
     try {
-      final fps = await channel
-          .invokeMethod<double>('streamFrameRate', {
-            'url': url,
-            'headers': headers,
-          })
-          // A provider that refuses a second connection can leave the read
-          // hanging, and something is waiting on the answer to fall back on.
-          .timeout(const Duration(seconds: 12), onTimeout: () => null);
-      // A stream that reports nothing believable leaves the display alone.
-      if (fps == null || fps <= 1 || fps > 480) return null;
-      return fps;
+      final rates = await channel.invokeListMethod<double>(
+        'displayRefreshRates',
+      );
+      return rates ?? const [];
     } catch (_) {
-      return null;
+      return const [];
+    }
+  }
+
+  /// Asks for a refresh rate outright, rather than mapping a frame rate onto a
+  /// television family first. Used for a rate the viewer picked themselves.
+  static Future<bool> setRefreshRate(double refreshRate) async {
+    if (!isSupported()) return false;
+    try {
+      final matched = await channel.invokeMethod<bool>('matchFrameRate', {
+        'refreshRate': refreshRate,
+      });
+      return matched ?? false;
+    } catch (_) {
+      return false;
     }
   }
 

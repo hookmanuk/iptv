@@ -46,7 +46,6 @@ class Library extends ChangeNotifier {
   Library(this.preferences) {
     try {
       browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
-      assumeLive50Hz = preferences.getBool(_assumeLive50HzKey) ?? true;
       final saved = preferences.getString('library.v1');
       if (saved != null) {
         final json = jsonDecode(saved) as Map<String, dynamic>;
@@ -74,6 +73,14 @@ class Library extends ChangeNotifier {
         account = XtreamAccount.fromJson(
           jsonDecode(savedAccount) as Map<String, dynamic>,
         );
+      }
+      final savedRates = preferences.getString(_displayRatesKey);
+      if (savedRates != null) {
+        final json = jsonDecode(savedRates) as Map<String, dynamic>;
+        for (final entry in json.entries) {
+          final rate = (entry.value as num?)?.toDouble();
+          if (rate != null && rate > 1) _displayRates[entry.key] = rate;
+        }
       }
       final savedProgress = preferences.getString('progress.v1');
       if (savedProgress != null) {
@@ -104,7 +111,10 @@ class Library extends ChangeNotifier {
   /// tens of thousands of channels on every nudge of an arrow key.
   static const _favoritesKey = 'favorites.v1';
   static const _browserOnStartKey = 'settings.browserOnStart';
-  static const _assumeLive50HzKey = 'settings.assumeLive50Hz';
+
+  /// Refresh rates chosen by hand, under their own key so that saving one
+  /// does not rewrite the channel list.
+  static const _displayRatesKey = 'display.v1';
 
   final SharedPreferences preferences;
   List<Channel> channels = [];
@@ -129,10 +139,10 @@ class Library extends ChangeNotifier {
   /// something to watch is what most sessions start with.
   bool browserOnStart = true;
 
-  /// Whether a live channel whose frame rate cannot be read is taken to be
-  /// 50fps. On by default: broadcast television here is 25 or 50, and a
-  /// transport stream often carries no rate to read.
-  bool assumeLive50Hz = true;
+  /// The display refresh rate the viewer chose for a stream, in Hz. A channel
+  /// judged once never has to be judged again.
+  final Map<String, double> _displayRates = {};
+  Future<void> _pendingDisplayRates = Future.value();
   String? loadError;
   Future<void> _pending = Future.value();
 
@@ -151,6 +161,30 @@ class Library extends ChangeNotifier {
   /// bound; the least recently touched entries go first.
   static const _maxProgressEntries = 500;
   static const _maxSeriesRemembered = 200;
+
+  /// The refresh rate the viewer chose for [url], or null to work it out.
+  double? displayRateFor(String url) => _displayRates[url];
+
+  /// Remembers the refresh rate for [url] for good, or forgets it when
+  /// [refreshRate] is null and the choice goes back to automatic.
+  Future<void> setDisplayRate(String url, double? refreshRate) {
+    _displayRates.remove(url);
+    if (refreshRate != null) _displayRates[url] = refreshRate;
+    // Re-inserting keeps the map ordered by how recently each was chosen, so
+    // the oldest are the ones dropped.
+    while (_displayRates.length > _maxProgressEntries) {
+      _displayRates.remove(_displayRates.keys.first);
+    }
+    notifyListeners();
+    final payload = jsonEncode(_displayRates);
+    final operation = _pendingDisplayRates.then((_) async {
+      if (!await preferences.setString(_displayRatesKey, payload)) {
+        throw StateError('Could not save the refresh rate.');
+      }
+    });
+    _pendingDisplayRates = operation.catchError((Object _) {});
+    return operation;
+  }
 
   WatchProgress? progressFor(String url) => _progress[url];
 
@@ -292,15 +326,6 @@ class Library extends ChangeNotifier {
     browserOnStart = value;
     notifyListeners();
     if (!await preferences.setBool(_browserOnStartKey, value)) {
-      throw StateError('Could not save your settings.');
-    }
-  }
-
-  Future<void> setAssumeLive50Hz(bool value) async {
-    if (assumeLive50Hz == value) return;
-    assumeLive50Hz = value;
-    notifyListeners();
-    if (!await preferences.setBool(_assumeLive50HzKey, value)) {
       throw StateError('Could not save your settings.');
     }
   }

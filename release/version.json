@@ -1,5 +1,5 @@
 {
-    "version": "0.4.17",
-    "build": 21,
+    "version": "0.4.19",
+    "build": 23,
     "notes": "Keeps the browser where you left it, frees the player\u0027s left and right buttons while the controls are up, restores 50Hz matching on Android and shows it in the controls, holds the screen awake during playback, and brings in the new icon, splash and title bar mark."
 }

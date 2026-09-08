@@ -49,8 +49,7 @@ class PlaybackRequest {
     required this.retryToken,
     required this.onErrorChanged,
     required this.controller,
-    required this.frameRateHint,
-    required this.frameRateFallback,
+    required this.matchDisplay,
   });
 
   final Channel channel;
@@ -62,10 +61,9 @@ class PlaybackRequest {
   final ValueChanged<bool> onErrorChanged;
   final PlaybackController controller;
 
-  /// What the catalogue or playlist says the stream runs at, for matching the
-  /// display, and what to assume if nothing can say.
-  final Future<double?> Function() frameRateHint;
-  final double? Function() frameRateFallback;
+  /// Puts the display into the right refresh rate once the stream is running,
+  /// given what the player itself could read.
+  final Future<void> Function(double? playerFrameRate) matchDisplay;
 }
 
 /// Builds the video surface. Replaceable so the screen around the player can
@@ -264,6 +262,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Channel? _selected;
   String? _group;
 
+  /// The refresh rates the display offers, read once. Empty where the host
+  /// cannot switch modes, which is where the choice is not offered at all.
+  List<double> _displayRates = const [];
+
   final Map<MediaKind, List<TmdbTrendingItem>> _trending = {};
   final Set<MediaKind> _loadingTrending = {};
   final Map<MediaKind, String> _trendingErrors = {};
@@ -297,6 +299,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) _focusBrowser();
       });
     }
+    unawaited(_loadDisplayRates());
     if (widget.library.loadError != null) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _message(widget.library.loadError!),
@@ -322,6 +325,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _playerCloseFocus.dispose();
     _playbackController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadDisplayRates() async {
+    final rates = await SystemChannel.displayRefreshRates();
+    if (mounted && rates.isNotEmpty) setState(() => _displayRates = rates);
   }
 
   void _trackFocus() {
@@ -547,13 +555,83 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// A live channel that will not say what it runs at is taken to be 50fps,
-  /// which broadcast television here all but always is. Films and episodes are
-  /// left alone: their rates vary, and the catalogue usually knows them.
-  double? _assumedFrameRate(Channel channel) =>
-      channel.kind == MediaKind.live && widget.library.assumeLive50Hz
-      ? 50
-      : null;
+  /// Puts the display into the right refresh rate for [channel]: the one the
+  /// viewer chose for it if they ever did, and otherwise the family its own
+  /// frame rate belongs to. A stream nothing can answer for leaves the display
+  /// as it is, and the viewer can settle it from the player's own menu.
+  Future<void> _matchDisplay(Channel channel, double? playerFrameRate) async {
+    final chosen = widget.library.displayRateFor(channel.url);
+    if (chosen != null) {
+      final matched = await SystemChannel.setRefreshRate(chosen);
+      _reportDisplay(matched ? '${_rate(chosen)}Hz' : null);
+      return;
+    }
+    final fps = playerFrameRate ?? await _frameRateOf(channel);
+    if (fps == null || !mounted || _selected?.url != channel.url) {
+      _reportDisplay(null);
+      return;
+    }
+    final matched = await SystemChannel.matchFrameRate(fps);
+    final refreshRate = SystemChannel.preferredRefreshRate(fps);
+    // The rate is shown even when the display could not be moved to it, so a
+    // stream whose rate is not known at all is telling by its absence.
+    _reportDisplay(
+      matched && refreshRate != null
+          ? '${_rate(fps)}fps · ${_rate(refreshRate)}Hz'
+          : '${_rate(fps)}fps',
+    );
+  }
+
+  void _reportDisplay(String? summary) {
+    if (mounted) _playbackController.reportDisplayMatch(summary);
+  }
+
+  /// 50 rather than 50.000, 59.94 rather than 59.940, and 23.976 in full.
+  static String _rate(double value) =>
+      value.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+
+  /// Lets the viewer settle the refresh rate themselves when nothing can say
+  /// what the stream runs at, or when the answer was wrong. The choice is kept
+  /// against the stream for good.
+  Future<void> _chooseDisplayRate(Channel channel) async {
+    final rates = _displayRates;
+    final current = widget.library.displayRateFor(channel.url);
+    final chosen = await showDialog<({double? rate})>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Display refresh rate'),
+        children: [
+          for (final (index, rate) in <double?>[null, ...rates].indexed)
+            ListTile(
+              key: Key('refresh-rate-$index'),
+              autofocus: rate == current,
+              leading: Icon(
+                rate == current
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+              ),
+              title: Text(rate == null ? 'Automatic' : '${_rate(rate)}Hz'),
+              subtitle: rate == null && _playbackController.displayMatch != null
+                  ? Text('Now showing ${_playbackController.displayMatch}')
+                  : null,
+              onTap: () => Navigator.pop(context, (rate: rate)),
+            ),
+        ],
+      ),
+    );
+    if (chosen == null || !mounted) return;
+    await _persist(widget.library.setDisplayRate(channel.url, chosen.rate));
+    if (!mounted) return;
+    if (chosen.rate == null) {
+      // Back to automatic: work it out again, and hand the display back if
+      // nothing can say what the stream runs at.
+      await SystemChannel.clearFrameRate();
+      await _matchDisplay(channel, null);
+      return;
+    }
+    final matched = await SystemChannel.setRefreshRate(chosen.rate!);
+    _reportDisplay(matched ? '${_rate(chosen.rate!)}Hz' : null);
+  }
 
   Future<MediaInfo> _loadMediaInfo(
     XtreamAccount account,
@@ -2006,8 +2084,8 @@ class _HomeScreenState extends State<HomeScreen> {
               retryToken: _retryToken,
               onErrorChanged: _onPlayerError,
               controller: _playbackController,
-              frameRateHint: () => _frameRateOf(channel),
-              frameRateFallback: () => _assumedFrameRate(channel),
+              matchDisplay: (playerFrameRate) =>
+                  _matchDisplay(channel, playerFrameRate),
             );
             final build = widget.playbackBuilder;
             return build != null
@@ -2019,8 +2097,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     retryToken: request.retryToken,
                     onErrorChanged: request.onErrorChanged,
                     controller: request.controller,
-                    frameRateHint: request.frameRateHint,
-                    frameRateFallback: request.frameRateFallback,
+                    matchDisplay: request.matchDisplay,
                   );
           },
         ),
@@ -2114,6 +2191,22 @@ class _HomeScreenState extends State<HomeScreen> {
                               ),
                               icon: const Icon(Icons.forward_30_rounded),
                             ),
+                            if (_displayRates.length > 1)
+                              IconButton(
+                                key: const Key('display-rate'),
+                                tooltip: 'Display refresh rate',
+                                onPressed: () => _chooseDisplayRate(channel),
+                                icon: Icon(
+                                  Icons.display_settings_outlined,
+                                  color:
+                                      widget.library.displayRateFor(
+                                            channel.url,
+                                          ) ==
+                                          null
+                                      ? Colors.white70
+                                      : const Color(0xFF8AE8BE),
+                                ),
+                              ),
                             IconButton(
                               tooltip: _playbackController.subtitlesEnabled
                                   ? 'Turn subtitles off'

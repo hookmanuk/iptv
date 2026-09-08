@@ -1,9 +1,6 @@
 package com.iptvplayer.iptv
 
 import android.content.Intent
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,7 +17,7 @@ import java.util.zip.ZipInputStream
 import kotlin.math.abs
 
 class MainActivity : FlutterActivity() {
-    /** Reading a container and unpacking a release are both too slow for the UI thread. */
+    /** Unpacking a release is far too slow for the UI thread. */
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
@@ -31,11 +28,7 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "matchFrameRate" ->
                         result.success(preferRefreshRate(call.argument<Double>("refreshRate")))
-                    "streamFrameRate" -> readFrameRate(
-                        call.argument<String>("url"),
-                        call.argument<Map<String, String>>("headers").orEmpty(),
-                        result
-                    )
+                    "displayRefreshRates" -> result.success(displayRefreshRates())
                     "keepScreenOn" -> {
                         keepScreenOn(call.argument<Boolean>("on") ?: false)
                         result.success(true)
@@ -56,86 +49,24 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Reads the frame rate of the video track in [url] from the stream's own
-     * container. The Media3 player reports none, and the display can only be
-     * matched to a rate that is known; anything unreadable answers null, which
-     * leaves the display alone.
+     * The refresh rates the display offers at the resolution it is already in,
+     * which is what the viewer gets to choose from. Rounded to two places, so
+     * a mode reporting 59.94006 is offered as the 59.94 it means.
      */
-    private fun readFrameRate(
-        url: String?,
-        headers: Map<String, String>,
-        result: MethodChannel.Result
-    ) {
-        if (url.isNullOrEmpty()) {
-            result.success(null)
-            return
-        }
-        worker.execute {
-            // The container's own declared rate first, which is what a live
-            // transport stream carries; a recording that declares none can
-            // still be counted out of its frame count.
-            val fps = declaredFrameRate(url, headers) ?: countedFrameRate(url, headers)
-            main.post { result.success(fps) }
-        }
-    }
-
-    private fun declaredFrameRate(url: String, headers: Map<String, String>): Double? {
-        val extractor = MediaExtractor()
-        try {
-            extractor.setDataSource(url, headers)
-            for (track in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(track)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                if (!mime.startsWith("video/")) continue
-                return frameRateOf(format)
+    private fun displayRefreshRates(): List<Double> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return emptyList()
+        val display: Display =
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display
+            else @Suppress("DEPRECATION") windowManager.defaultDisplay) ?: return emptyList()
+        val current = display.mode ?: return emptyList()
+        return display.supportedModes
+            .filter {
+                it.physicalWidth == current.physicalWidth &&
+                    it.physicalHeight == current.physicalHeight
             }
-        } catch (_: Throwable) {
-            // An unreadable or unreachable container is not an error worth
-            // reporting: playback itself is unaffected.
-        } finally {
-            try {
-                extractor.release()
-            } catch (_: Throwable) {
-            }
-        }
-        return null
-    }
-
-    /** Frames divided by running time, which only a recording can answer. */
-    private fun countedFrameRate(url: String, headers: Map<String, String>): Double? {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(url, headers)
-            val frames = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
-                ?.toDoubleOrNull() ?: return null
-            val durationMs = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toDoubleOrNull() ?: return null
-            if (frames < 2 || durationMs <= 0) return null
-            return frames / (durationMs / 1000.0)
-        } catch (_: Throwable) {
-            return null
-        } finally {
-            try {
-                retriever.release()
-            } catch (_: Throwable) {
-            }
-        }
-    }
-
-    /** Containers report the rate as either a whole number or a float. */
-    private fun frameRateOf(format: MediaFormat): Double? {
-        if (!format.containsKey(MediaFormat.KEY_FRAME_RATE)) return null
-        return try {
-            format.getInteger(MediaFormat.KEY_FRAME_RATE).toDouble()
-        } catch (_: ClassCastException) {
-            try {
-                format.getFloat(MediaFormat.KEY_FRAME_RATE).toDouble()
-            } catch (_: Throwable) {
-                null
-            }
-        }
+            .map { Math.round(it.refreshRate * 100.0) / 100.0 }
+            .distinct()
+            .sorted()
     }
 
     /**

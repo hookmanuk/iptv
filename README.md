@@ -120,10 +120,11 @@ Where the rate comes from depends on what can answer, cheapest first:
 1. **The provider's catalogue.** Xtream panels ffprobe what they host, so an episode carries its rate from the series listing at no cost at all, and a film is worth one `get_vod_info` request. This is metadata, not video: it opens no second connection to the stream.
 2. **The HLS playlist**, when the stream is one. A master playlist may declare `FRAME-RATE` for each variant; the highest is taken, since that is the variant a fast connection settles on. A few kilobytes of text, no video.
 3. **media_kit**, on Windows, which reads `container-fps` from the stream it already has open.
-4. **The stream's own header**, on Android, where Media3 reports no rate to Dart. The host reads it on a background thread once playback is under way: the video track's declared rate via `MediaExtractor`, falling back to frame count over running time for a recording that declares none. It gives up after twelve seconds so the assumption below is not held up.
-5. **An assumption**, for live channels only: 50fps. Broadcast television here is 25 or 50, and a transport stream often carries no rate at all — MPEG-TS has no container-level frame rate, it lives in the H.264 SPS's VUI timing information, which encoders may omit. Reading it also needs a **second connection to the provider**, which an account limited to one stream refuses while that stream is playing. **Assume 50Hz for live channels** in Settings turns this off; it is on by default. Films and episodes are never assumed at, since their rates genuinely vary.
+4. **An assumption**, for live channels only: 50fps. Broadcast television here is 25 or 50, and nothing else can answer for a live channel. **Assume 50Hz for live channels** in Settings turns this off; it is on by default. Films and episodes are never assumed at, since their rates genuinely vary.
 
-Only what was actually read is remembered, so a retry never reads twice while a changed setting takes effect at once.
+Reading the rate out of the stream's own header was tried and dropped. MPEG-TS has no container-level frame rate — it lives in the H.264 SPS's VUI timing information, which encoders may omit — so it answered for roughly one stream in five, and every attempt cost a **second connection to the provider**, which an account limited to one stream refuses while that stream is playing. The sources above cost nothing and cover more.
+
+Only a real answer is remembered, so a retry never asks the provider twice while a changed setting takes effect at once.
 
 The control bar says what happened, beside the title: `50fps · 50Hz` when the display was moved to match, `50fps` when the rate was known but the display had no mode for it, `≈50fps · 50Hz` when the rate was assumed rather than read, and nothing at all when the rate could not be worked out.
 
