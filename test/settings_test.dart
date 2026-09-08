@@ -23,6 +23,9 @@ void main() {
     await store.replace(const [
       Channel(name: 'News', url: 'https://example.com/news'),
     ], 'Playlist');
+    // These tests start from the home screen, so the browser is left closed
+    // rather than opening with the app as it does by default.
+    await store.setBrowserOnStart(false);
     return store;
   }
 
@@ -36,6 +39,32 @@ void main() {
     await tester.tap(find.byKey(const Key('settings-button')));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('the channel list can be told not to open with the app', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = Library(await SharedPreferences.getInstance());
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+    ], 'Playlist');
+    // On by default.
+    expect(store.browserOnStart, isTrue);
+    await openSettings(tester, IptvApp(library: store));
+
+    await tester.tap(find.byKey(const Key('browser-on-start')));
+    await tester.pumpAndSettle();
+    expect(store.browserOnStart, isFalse);
+    expect(
+      tester
+          .widget<SwitchListTile>(find.byKey(const Key('browser-on-start')))
+          .value,
+      isFalse,
+    );
+
+    // And it is remembered for the next start.
+    expect(Library(store.preferences).browserOnStart, isFalse);
+  });
 
   testWidgets('settings shows the version and installs an update', (
     tester,

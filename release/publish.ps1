@@ -8,11 +8,16 @@
       1. Bumps version: in pubspec.yaml and release/version.json together.
       2. Runs the test suite (run with -RunTests).
       3. Builds the release APK.
-      4. Uploads the APK, then version.json.
+      4. Zips the APK.
+      5. Uploads the archive, then version.json.
 
-    The package is uploaded before the manifest on purpose: a manifest that
-    advertises a build the package does not yet contain sends devices to the
-    old APK.
+    The app downloads the archive and unpacks it before installing. An APK
+    stores its native libraries uncompressed, so zipping it takes a large slice
+    off every device's download.
+
+    The packages are uploaded before the manifest on purpose: a manifest that
+    advertises a build the packages do not yet contain sends devices to the
+    old one.
 
     If the tests or the build fail, the version bump is rolled back so the
     working tree is not left claiming a build that was never published.
@@ -73,6 +78,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $pubspecPath = Join-Path $root 'pubspec.yaml'
 $manifestPath = Join-Path $root 'release\version.json'
 $apkPath = Join-Path $root 'build\app\outputs\flutter-apk\app-release.apk'
+$zipPath = Join-Path $root 'build\app\outputs\flutter-apk\app-release.zip'
 
 $account = 'hookmanstatic'
 $container = 'html'
@@ -185,24 +191,48 @@ try {
     $apkSize = [math]::Round((Get-Item $apkPath).Length / 1MB, 1)
     Write-Host "APK is $apkSize MB." -ForegroundColor Green
 
+    # --- Zip it: this is what devices actually download ---------------------
+    Write-Host ""
+    Write-Host '==> Zipping the APK' -ForegroundColor Cyan
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+    Compress-Archive -Path $apkPath -DestinationPath $zipPath -CompressionLevel Optimal
+    if (-not (Test-Path $zipPath)) { throw "No archive at $zipPath." }
+    $zipSize = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+    $saved = [math]::Round(100 - (100 * $zipSize / $apkSize))
+    Write-Host "Archive is $zipSize MB, $saved% smaller." -ForegroundColor Green
+
     if ($SkipUpload) {
         Write-Host ""
         Write-Host 'Skipping upload (-SkipUpload).' -ForegroundColor Yellow
         return
     }
 
-    # --- Publish: package first, then the manifest that points at it --------
-    Invoke-Step 'Uploading app-release.apk' {
+    # --- Publish: packages first, then the manifest that points at them -----
+    Invoke-Step 'Uploading app-release.zip' {
         az storage blob upload `
             --account-name $account `
             --container-name $container `
-            --name iptv/app-release.apk `
-            --file $apkPath `
-            --content-type application/vnd.android.package-archive `
+            --name iptv/app-release.zip `
+            --file $zipPath `
+            --content-type application/zip `
             --overwrite `
             --auth-mode key `
             --only-show-errors
     }
+
+    #Kept for copies installed before releases were zipped, which still ask
+    #for the plain package.
+    # Invoke-Step 'Uploading app-release.apk' {
+    #     az storage blob upload `
+    #         --account-name $account `
+    #         --container-name $container `
+    #         --name iptv/app-release.apk `
+    #         --file $apkPath `
+    #         --content-type application/vnd.android.package-archive `
+    #         --overwrite `
+    #         --auth-mode key `
+    #         --only-show-errors
+    # }
 
     Invoke-Step 'Uploading version.json' {
         az storage blob upload `
@@ -218,7 +248,7 @@ try {
 
     Write-Host ""
     Write-Host "Published $newVersion+$newBuild" -ForegroundColor Green
-    Write-Host "  https://$account.blob.core.windows.net/$container/iptv/app-release.apk"
+    Write-Host "  https://$account.blob.core.windows.net/$container/iptv/app-release.zip"
     Write-Host "  https://$account.blob.core.windows.net/$container/iptv/version.json"
     Write-Host ""
     Write-Host 'Commit the version bump when you are happy with it.' -ForegroundColor Yellow

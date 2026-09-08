@@ -51,6 +51,7 @@ class FavoriteTile extends StatefulWidget {
     required this.onMoveBy,
     required this.onMoveHere,
     this.onMenu,
+    this.onLeftEdge,
     this.watchCount,
     this.autofocus = false,
   });
@@ -82,6 +83,10 @@ class FavoriteTile extends StatefulWidget {
   /// Opens the tile's menu — reorder, remove, watched state. Reached with the
   /// remote's menu button, a long press, or a right-click.
   final VoidCallback? onMenu;
+
+  /// Supplied only to the tiles in the first column: left from there leads out
+  /// of the grid rather than nowhere, which is how the browser is reached.
+  final VoidCallback? onLeftEdge;
 
   /// For a series, how many episodes are watched out of the total, shown as
   /// "5/6". Null when the series has never been opened, so its episodes are
@@ -186,6 +191,14 @@ class _FavoriteTileState extends State<FavoriteTile> {
         widget.onMoveBy(delta);
         return KeyEventResult.handled;
       }
+      return KeyEventResult.ignored;
+    }
+
+    if (key == LogicalKeyboardKey.arrowLeft &&
+        widget.onLeftEdge != null &&
+        !widget.reordering) {
+      widget.onLeftEdge!();
+      return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }

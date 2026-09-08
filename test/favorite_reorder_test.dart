@@ -22,6 +22,9 @@ void main() {
     await store.replace([
       for (var i = 0; i < names.length; i++) channelAt(i),
     ], 'Playlist');
+    // These tests start from the home screen, so the browser is left closed
+    // rather than opening with the app as it does by default.
+    await store.setBrowserOnStart(false);
     for (var i = 0; i < favorites; i++) {
       await store.toggleFavorite(channelAt(i));
     }

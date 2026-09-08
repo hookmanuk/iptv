@@ -18,6 +18,11 @@ class PlaybackController extends ChangeNotifier {
   bool subtitlesEnabled = false;
   bool hasSubtitles = false;
 
+  /// What the display was matched to, such as `50fps · 50Hz`, or null when
+  /// nothing was changed. Shown in the controls so the match can be seen to
+  /// have happened on a television.
+  String? displayMatch;
+
   Future<void> playOrPause() => _togglePlayback?.call() ?? Future.value();
   Future<void> seekBy(Duration delta) => _seekBy?.call(delta) ?? Future.value();
   Future<void> toggleSubtitles() => _toggleSubtitles?.call() ?? Future.value();
@@ -44,6 +49,12 @@ class PlaybackController extends ChangeNotifier {
     playing = nextPlaying;
     subtitlesEnabled = nextSubtitles;
     hasSubtitles = nextAvailable;
+    notifyListeners();
+  }
+
+  void reportDisplayMatch(String? summary) {
+    if (displayMatch == summary) return;
+    displayMatch = summary;
     notifyListeners();
   }
 
@@ -116,6 +127,9 @@ class _AndroidPlaybackState extends State<Playback> {
   Duration _duration = Duration.zero;
   DateTime _lastReport = DateTime.fromMillisecondsSinceEpoch(0);
   int _openGeneration = 0;
+
+  static String? _probedUrl;
+  static double? _probedFps;
 
   @override
   void initState() {
@@ -229,7 +243,45 @@ class _AndroidPlaybackState extends State<Playback> {
     _pendingError = null;
     _graceTimer?.cancel();
     _setError(null);
+    unawaited(_matchDisplayFrameRate());
   }
+
+  /// Puts the display into the stream's own refresh rate family, so a 50fps
+  /// broadcast is not judder-matched onto a 60Hz panel. Media3 reports no
+  /// frame rate to Dart, so the host reads it from the stream itself; a stream
+  /// it cannot read simply leaves the display alone.
+  Future<void> _matchDisplayFrameRate() async {
+    final channel = widget.channel;
+    final fps = await _frameRateOf(channel);
+    // The viewer may have moved on to something else while it was read.
+    if (fps == null || !mounted || widget.channel.url != channel.url) return;
+    final matched = await SystemChannel.matchFrameRate(fps);
+    if (!mounted || widget.channel.url != channel.url) return;
+    final refreshRate = SystemChannel.preferredRefreshRate(fps);
+    widget.controller?.reportDisplayMatch(
+      matched && refreshRate != null
+          ? '${_rate(fps)}fps · ${_rate(refreshRate)}Hz'
+          : null,
+    );
+  }
+
+  /// Reading the rate opens a second connection to the provider, so the answer
+  /// for a stream is kept: a retry must not ask for it again.
+  static Future<double?> _frameRateOf(Channel channel) async {
+    if (_probedUrl == channel.url) return _probedFps;
+    final fps = await SystemChannel.streamFrameRate(
+      channel.url,
+      channel.headers,
+    );
+    _probedUrl = channel.url;
+    _probedFps = fps;
+    return fps;
+  }
+
+  /// 50 rather than 50.0, but 23.976 kept as it is.
+  static String _rate(double value) => value == value.roundToDouble()
+      ? value.round().toString()
+      : value.toStringAsFixed(3);
 
   void _reportError([String? message]) {
     if (_started || !mounted) return;
@@ -285,6 +337,7 @@ class _AndroidPlaybackState extends State<Playback> {
       subtitlesOn: false,
       subtitlesAvailable: false,
     );
+    widget.controller?.reportDisplayMatch(null);
     _setError(null);
     try {
       await _player.initialize();
@@ -306,6 +359,8 @@ class _AndroidPlaybackState extends State<Playback> {
   @override
   void dispose() {
     _publishProgress();
+    // The menus are drawn at whatever rate the display prefers.
+    unawaited(SystemChannel.clearFrameRate());
     _graceTimer?.cancel();
     _openGeneration++;
     widget.controller?.unbind();
@@ -497,7 +552,15 @@ class _PlaybackState extends State<Playback> {
       final fps = double.tryParse(reported.trim());
       // A container that reports nothing useful leaves the display alone.
       if (fps == null || fps <= 1 || fps > 480) return;
-      await SystemChannel.matchFrameRate(fps);
+      final matched = await SystemChannel.matchFrameRate(fps);
+      final refreshRate = SystemChannel.preferredRefreshRate(fps);
+      if (!mounted) return;
+      widget.controller?.reportDisplayMatch(
+        matched && refreshRate != null
+            ? '${_AndroidPlaybackState._rate(fps)}fps · '
+                  '${_AndroidPlaybackState._rate(refreshRate)}Hz'
+            : null,
+      );
     } catch (_) {}
   }
 

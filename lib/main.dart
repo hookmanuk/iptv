@@ -15,6 +15,7 @@ import 'media_info_dialog.dart';
 import 'playback.dart';
 import 'remote_search_field.dart';
 import 'settings_screen.dart';
+import 'system_channel.dart';
 import 'tmdb_api.dart';
 import 'xtream_api.dart';
 import 'xtream_login_dialog.dart';
@@ -173,6 +174,15 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _trendingGroup = '\u0000tmdb-trending';
   final _search = TextEditingController();
 
+  /// The title bar is deliberately shallow so the catalogue starts as near the
+  /// top of a television screen as it can. Its buttons drop the app's usual
+  /// 52 px minimum to match, rather than forcing the bar taller.
+  static const _titleBarHeight = 40.0;
+  static final _titleBarButton = IconButton.styleFrom(
+    minimumSize: const Size(40, 36),
+    padding: EdgeInsets.zero,
+  );
+
   /// Favourites and the channel browser are marked as regions so that showing
   /// or hiding the browser can hand focus to the right place. These are plain
   /// focus parents rather than scopes: a scope would confine the directional
@@ -202,9 +212,24 @@ class _HomeScreenState extends State<HomeScreen> {
   final _seriesBackFocus = FocusNode(debugLabel: 'back to series');
   final _browserReturnFocus = FocusNode(debugLabel: 'return browser row');
   final _episodeReturnFocus = FocusNode(debugLabel: 'return episode row');
+
+  /// The row the viewer last highlighted in each list, tracked without a
+  /// rebuild so that moving through a list costs nothing.
   String? _browserReturnUrl;
   String? _episodeReturnUrl;
+
+  /// Which row the shared return-focus node is attached to. Only set while a
+  /// return is being made: binding it to whatever is highlighted would move
+  /// the node — and with it the focus — one row on the next rebuild, which is
+  /// what starring a channel used to do.
+  String? _restoreBrowserUrl;
+  String? _restoreEpisodeUrl;
+
+  /// Where each list was scrolled to when it was left, so coming back from a
+  /// series or from playback lands on the same screenful.
   double? _seriesReturnOffset;
+  double? _playerBrowserOffset;
+  double? _playerEpisodeOffset;
   Channel? _preview;
 
   /// Fullscreen playback: where to pick up, and the fading controls.
@@ -222,6 +247,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// the failure overlay cannot be reached by a remote.
   bool _playerError = false;
   int _retryToken = 0;
+
+  /// When the player last closed. Back is easy to press twice on a remote, and
+  /// the second press would otherwise land on the browser behind and close it,
+  /// losing the viewer's place.
+  DateTime? _playerClosedAt;
+  static const _backGuard = Duration(milliseconds: 700);
   Channel? _selected;
   String? _group;
 
@@ -249,6 +280,15 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_trackFocus);
+    // The channel list opens with the app, and takes the focus, unless the
+    // viewer has turned that off in Settings.
+    _browserOpen =
+        widget.library.browserOnStart && widget.library.channels.isNotEmpty;
+    if (_browserOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusBrowser();
+      });
+    }
     if (widget.library.loadError != null) {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _message(widget.library.loadError!),
@@ -302,7 +342,10 @@ class _HomeScreenState extends State<HomeScreen> {
   void _setBrowserOpen(bool open) {
     setState(() {
       _browserOpen = open;
-      if (open) _endReorder();
+      if (open) {
+        _endReorder();
+        _markBrowserRestore();
+      }
       if (!open) _closeSeries();
     });
     // The newly shown region has to build before it can take focus.
@@ -314,6 +357,33 @@ class _HomeScreenState extends State<HomeScreen> {
         _focusRegion(_homeRegion, _homeLastFocus);
       }
     });
+  }
+
+  /// Hands the return-focus nodes to the rows the viewer left, so the browser
+  /// can be rebuilt with focus where it was.
+  void _markBrowserRestore() {
+    _restoreBrowserUrl = _browserReturnUrl;
+    _restoreEpisodeUrl = _episodeReturnUrl;
+  }
+
+  /// Left from the leftmost favourite reaches for the browser: it sits on that
+  /// side when it is open, and slides in when it is not.
+  void _revealBrowser() {
+    if (!_browserOpen) {
+      _setBrowserOpen(true);
+      return;
+    }
+    setState(_markBrowserRestore);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusBrowser();
+    });
+  }
+
+  /// Puts a lazy list back where it was. Restoring the offset before focus is
+  /// what builds the row that is about to be focused.
+  static void _jumpTo(ScrollController controller, double? offset) {
+    if (offset == null || !controller.hasClients) return;
+    controller.jumpTo(offset.clamp(0.0, controller.position.maxScrollExtent));
   }
 
   void _focusBrowser() {
@@ -463,14 +533,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _closeSeriesAndRestore() {
     final offset = _seriesReturnOffset;
-    setState(_closeSeries);
+    setState(() {
+      _closeSeries();
+      _markBrowserRestore();
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (offset != null && _browserScroll.hasClients) {
-        _browserScroll.jumpTo(
-          offset.clamp(0.0, _browserScroll.position.maxScrollExtent),
-        );
-      }
+      _jumpTo(_browserScroll, offset);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusBrowser();
       });
@@ -484,6 +553,14 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_openSeries(channel));
       return;
     }
+    // The player replaces the whole screen, so the lists behind it are torn
+    // down; their positions are only readable now.
+    _playerBrowserOffset = _browserScroll.hasClients
+        ? _browserScroll.offset
+        : null;
+    _playerEpisodeOffset = _episodeScroll.hasClients
+        ? _episodeScroll.offset
+        : null;
     setState(() {
       _selected = channel;
       // An episode's favourite acts on the series it came from, so the player
@@ -497,6 +574,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _endReorder();
     });
     _setImmersive(true);
+    // A television's sleep timer counts button presses, not playback.
+    unawaited(SystemChannel.keepScreenOn(true));
     _showControls();
     // The player itself takes focus so the remote's keys reach it. Without
     // this, focus dies with the list the viewer just left and nothing —
@@ -553,21 +632,33 @@ class _HomeScreenState extends State<HomeScreen> {
   void _closePlayer() {
     _controlsTimer?.cancel();
     _controlsTimer = null;
+    final browserOffset = _playerBrowserOffset;
+    final episodeOffset = _playerEpisodeOffset;
     setState(() {
       _selected = null;
       _selectedSeries = null;
       _resumeAt = null;
       _playerError = false;
+      // The view behind the player is rebuilt from scratch, so it has to be
+      // told which row the viewer came out of.
+      _markBrowserRestore();
     });
+    _playerClosedAt = DateTime.now();
     _setImmersive(false);
+    unawaited(SystemChannel.keepScreenOn(false));
     // Hand focus back to whichever view is behind the player.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_browserOpen) {
-        _focusBrowser();
-      } else {
+      if (!_browserOpen) {
         _focusRegion(_homeRegion, _homeLastFocus);
+        return;
       }
+      _jumpTo(_browserScroll, browserOffset);
+      _jumpTo(_episodeScroll, episodeOffset);
+      // The rows build during the scroll, so focus waits one more frame.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusBrowser();
+      });
     });
   }
 
@@ -586,6 +677,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _episodes = null;
       _episodeError = null;
       _browserOpen = true;
+      // A newly opened series opens on its resume episode, not on a row left
+      // over from the series before it.
+      _restoreEpisodeUrl = null;
+      _episodeReturnUrl = null;
       _endReorder();
     });
     // The episode list autofocuses its back button as it builds.
@@ -891,6 +986,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _handleBack() {
+    final closed = _playerClosedAt;
+    if (_selected == null &&
+        closed != null &&
+        DateTime.now().difference(closed) < _backGuard) {
+      // Still the press that left the player, not one meant for the browser.
+      return;
+    }
     if (_moving != null) {
       setState(() => _moving = null);
     } else if (_reordering) {
@@ -948,7 +1050,7 @@ class _HomeScreenState extends State<HomeScreen> {
             : Scaffold(
                 resizeToAvoidBottomInset: _browserOpen,
                 appBar: PreferredSize(
-                  preferredSize: const Size.fromHeight(58),
+                  preferredSize: const Size.fromHeight(_titleBarHeight),
                   child: Focus(
                     canRequestFocus: false,
                     skipTraversal: true,
@@ -963,21 +1065,19 @@ class _HomeScreenState extends State<HomeScreen> {
                     },
                     child: AppBar(
                       backgroundColor: const Color(0xFF0C1017),
-                      toolbarHeight: 58,
-                      titleSpacing: 8,
-                      title: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.sensors, color: Color(0xFF8AE8BE)),
-                          SizedBox(width: 12),
-                          Text(
-                            'IPTV',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 3,
-                            ),
-                          ),
-                        ],
+                      toolbarHeight: _titleBarHeight,
+                      titleSpacing: 6,
+                      // The app's own mark, which already reads as IPTV, so
+                      // nothing is spelled out beside it.
+                      title: Image.asset(
+                        'assets/icon/iptv.png',
+                        height: 30,
+                        filterQuality: FilterQuality.medium,
+                        errorBuilder: (_, _, _) => const Icon(
+                          Icons.sensors,
+                          size: 20,
+                          color: Color(0xFF8AE8BE),
+                        ),
                       ),
                       actions: [
                         if (widget.library.channels.isNotEmpty)
@@ -987,6 +1087,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ? 'Hide all channels'
                                 : 'Show all channels',
                             onPressed: () => _setBrowserOpen(!_browserOpen),
+                            style: _titleBarButton,
+                            iconSize: 22,
                             icon: Icon(
                               _browserOpen
                                   ? Icons.menu_open_rounded
@@ -999,17 +1101,26 @@ class _HomeScreenState extends State<HomeScreen> {
                           onPressed: () => showDialog<void>(
                             context: context,
                             builder: (_) => SettingsScreen(
+                              library: widget.library,
                               downloader: widget.updateDownloader,
                               installer: widget.updateInstaller,
                               checker: widget.releaseChecker,
                             ),
                           ),
+                          style: _titleBarButton,
+                          iconSize: 22,
                           icon: const Icon(Icons.settings_outlined),
                         ),
                         PopupMenuButton<String>(
                           key: const Key('add-channels-menu'),
                           enabled: !_busy,
                           tooltip: 'Add channels',
+                          iconSize: 22,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 36,
+                          ),
                           icon: const Icon(Icons.add_circle_outline),
                           onSelected: (value) {
                             if (value == 'xtream') {
@@ -1039,7 +1150,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ],
                         ),
-                        const SizedBox(width: 4),
+                        const SizedBox(width: 2),
                       ],
                     ),
                   ),
@@ -1158,7 +1269,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         selected: _selected?.url == channel.url,
                         reordering: _reordering,
                         moving: _moving == index,
-                        autofocus: index == 0,
+                        // The browser keeps the focus it was given when it is
+                        // the pane the viewer is working in.
+                        autofocus: index == 0 && !_browserOpen,
+                        onLeftEdge: index % columns == 0
+                            ? _revealBrowser
+                            : null,
                         onPlay: () => _open(channel),
                         onToggleFavorite: () =>
                             _persist(widget.library.toggleFavorite(channel)),
@@ -1186,7 +1302,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final moving = _moving;
     final favorites = widget.library.favoriteChannels;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1376,7 +1492,7 @@ class _HomeScreenState extends State<HomeScreen> {
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 20, 8),
+            padding: const EdgeInsets.fromLTRB(12, 4, 20, 6),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1473,7 +1589,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   series,
                   favorite: widget.library.isFavorite(series.url),
                 ),
-                focusNode: _episodeReturnUrl == episode.url
+                focusNode: _restoreEpisodeUrl == episode.url
                     ? _episodeReturnFocus
                     : resume
                     ? _resumeFocus
@@ -1536,7 +1652,7 @@ class _HomeScreenState extends State<HomeScreen> {
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 8, 10),
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1667,7 +1783,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 channel: channel,
                 selected: active,
                 favorite: library.isFavorite(channel.url),
-                autofocus: index == 0 && _browserReturnUrl == null,
+                autofocus: index == 0 && _restoreBrowserUrl == null,
                 favoriteTooltip: channel.kind == MediaKind.series
                     ? _favoriteLabel(
                         channel,
@@ -1690,7 +1806,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     setState(() => _preview = channel);
                   }
                 },
-                focusNode: _browserReturnUrl == channel.url
+                focusNode: _restoreBrowserUrl == channel.url
                     ? _browserReturnFocus
                     : index == 0
                     ? _firstRowFocus
@@ -1762,7 +1878,12 @@ class _HomeScreenState extends State<HomeScreen> {
       onKeyEvent: (node, event) {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
         final key = event.logicalKey;
-        if (key == LogicalKeyboardKey.escape) {
+        // Back always leaves the player, even with the controls hidden. A
+        // press that appears to do nothing invites a second one, which used
+        // to fall through to the screen behind and close the browser.
+        if (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack ||
+            key == LogicalKeyboardKey.browserBack) {
           _closePlayer();
           return KeyEventResult.handled;
         }
@@ -1782,14 +1903,22 @@ class _HomeScreenState extends State<HomeScreen> {
           _showControls();
           return KeyEventResult.handled;
         }
-        if (key == LogicalKeyboardKey.arrowLeft) {
-          unawaited(_playbackController.seekBy(const Duration(seconds: -30)));
-          _showControls();
-          return KeyEventResult.handled;
-        }
-        if (key == LogicalKeyboardKey.arrowRight) {
-          unawaited(_playbackController.seekBy(const Duration(seconds: 30)));
-          _showControls();
+        // Left and right skip while the picture is clear, and move between
+        // the control bar's buttons while it is up — a remote has no other
+        // way to reach them.
+        if (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight) {
+          if (_controlsVisible) {
+            _showControls();
+            return KeyEventResult.ignored;
+          }
+          unawaited(
+            _playbackController.seekBy(
+              Duration(seconds: key == LogicalKeyboardKey.arrowLeft ? -30 : 30),
+            ),
+          );
+          // The bar stays down so the next press skips again rather than
+          // being spent on bringing it back.
           return KeyEventResult.handled;
         }
         // The first press after the controls fade only brings them back.
@@ -1892,6 +2021,23 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               ),
                             ),
+                            // Only shown once the display has actually been
+                            // put into the stream's own refresh rate.
+                            if (_playbackController.displayMatch != null)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  left: 10,
+                                  right: 4,
+                                ),
+                                child: Text(
+                                  _playbackController.displayMatch!,
+                                  style: const TextStyle(
+                                    color: Colors.white54,
+                                    fontSize: 12,
+                                    letterSpacing: 0.5,
+                                  ),
+                                ),
+                              ),
                             IconButton(
                               tooltip: 'Back 30 seconds',
                               onPressed: () => unawaited(

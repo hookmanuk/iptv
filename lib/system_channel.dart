@@ -30,6 +30,27 @@ class SystemChannel {
     }
   }
 
+  /// Asks the host what frame rate [url] is encoded at, or null when it cannot
+  /// be worked out. The Android player reports no frame rate of its own, so the
+  /// host reads it from the stream's own container.
+  static Future<double?> streamFrameRate(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    if (!isSupported()) return null;
+    try {
+      final fps = await channel.invokeMethod<double>('streamFrameRate', {
+        'url': url,
+        'headers': headers,
+      });
+      // A stream that reports nothing believable leaves the display alone.
+      if (fps == null || fps <= 1 || fps > 480) return null;
+      return fps;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Keeps playback in the television-friendly 50Hz or 60Hz families. Film
   /// rates around 24fps deliberately use 60Hz instead of switching to 24Hz.
   static double? preferredRefreshRate(double fps) {
@@ -46,12 +67,35 @@ class SystemChannel {
     return null;
   }
 
+  /// Holds the screen awake, so a television's own sleep timer does not cut
+  /// in part-way through something being watched.
+  static Future<void> keepScreenOn(bool on) async {
+    if (!isSupported()) return;
+    try {
+      await channel.invokeMethod<bool>('keepScreenOn', {'on': on});
+    } catch (_) {}
+  }
+
   /// Hands the refresh rate back to the system when playback ends.
   static Future<void> clearFrameRate() async {
     if (!isSupported()) return;
     try {
       await channel.invokeMethod<bool>('clearFrameRate');
     } catch (_) {}
+  }
+
+  /// Where the downloaded archive should be written before it is unpacked.
+  static Future<String?> updateArchivePath() async {
+    if (!isSupported()) return null;
+    return channel.invokeMethod<String>('updateArchivePath');
+  }
+
+  /// Unpacks a downloaded release archive, returning the package inside it.
+  /// Releases are published zipped because an APK's largest parts — the native
+  /// libraries — are stored uncompressed inside it.
+  static Future<String?> unpackUpdate(String archivePath) async {
+    if (!isSupported()) return null;
+    return channel.invokeMethod<String>('unpackUpdate', {'path': archivePath});
   }
 
   /// Where the update package should be written so the installer can read it.

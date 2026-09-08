@@ -36,9 +36,11 @@ Run  `flutter test --no-pub`. API tests use HTTP MockClient responses; login and
 
 ## Home screen and favourites
 
-Favourites are the home screen. They appear as a grid of logo-and-name tiles, in an order you choose, and the first tile holds focus when the app opens so a remote can start watching with two presses. Starring a channel adds it to the end of the grid; the star on a tile, on a row in the full channel list, or beside the player name removes it again.
+Favourites are the home screen. They appear as a grid of logo-and-name tiles, in an order you choose. Starring a channel adds it to the end of the grid; the star on a tile, on a row in the full channel list, or beside the player name removes it again.
 
-The full catalogue — with search and the category filter — is still there, but hidden by default. Open it with the list button in the title bar, or with **Show All Media** when you have no favourites yet. It sits beside the grid on a wide window and covers the screen on a phone. Close it with the **✕** beside the catalogue buttons, the title bar button, or Back.
+The full catalogue — with search and the category filter — opens with the app and takes the focus, so a remote lands on something to choose from. **Show all channels on start** in Settings turns that off, leaving the favourites grid focused instead; it is on by default. Either way the list button in the title bar shows and hides it, as does **Show All Media** when you have no favourites yet, and left from the leftmost favourite reaches it. It sits beside the grid on a wide window and covers the screen on a phone. Close it with the **✕** beside the catalogue buttons, the title bar button, or Back.
+
+Leaving the catalogue — into the player, into a series, or by hiding it — and coming back returns to the same row and the same scroll position. Starring a row never moves the selection off it.
 
 Inside it, **Live · Movies · Series** replace the old All/Favourites chips and pick which catalogue to browse; favourites have their own home screen, so the chips are no longer needed. Search and the category filter apply to whichever catalogue is showing. Movies and series come from an Xtream login — an M3U playlist only fills the Live list. Movies are ordered newest-first, using the date each reached the provider's catalogue.
 
@@ -97,7 +99,11 @@ Each episode row shows a progress bar, and finished ones a tick. An episode's me
 
 ### The player
 
-Playback is always fullscreen, on every platform. The controls fade out after four seconds and come back on any key, tap or pointer movement; the first press after they fade only brings them back, so nothing is triggered by accident. Escape or Back closes the player.
+Playback is always fullscreen, on every platform. The controls fade out after four seconds and come back on any key, tap or pointer movement; the first press after they fade only brings them back, so nothing is triggered by accident. Escape or Back closes the player straight away, faded controls or not — a Back that appears to do nothing invites a second press, which would land on the screen behind.
+
+Left and right belong to whichever is on screen: with the control bar up they move between its buttons, which is a remote's only way to reach them, and with the picture clear they skip 30 seconds back and forward. Skipping leaves the bar down, so the next press skips again.
+
+The screen is held awake for as long as the player is open, since a television's own sleep timer counts button presses rather than playback.
 
 On Android, playback uses AndroidX Media3/ExoPlayer with a native `SurfaceView`. Video and audio therefore use the Fire TV's native codec pipeline, including Dolby audio negotiation, while embedded subtitle tracks remain selectable from the app's subtitle button. Windows continues to use media_kit.
 
@@ -107,7 +113,11 @@ A failed stream keeps its controls up rather than fading them away, and OK retri
 
 A 50fps stream on a 60Hz display repeats frames unevenly, which shows as judder on panning shots. Fire TV's "match original frame rate" only works if the app asks for the change, so the app does.
 
-When playback starts, the stream's frame rate is read from the player (`container-fps`) and mapped onto one of two television refresh-rate families: 25/50fps uses 50Hz, while 23.976/24, 29.97/30 and 59.94/60fps use 60Hz. Film playback therefore never switches the display to 24Hz. **Only the refresh rate changes; the resolution never does.** Other source rates leave the display alone. Closing the player hands the choice back to the system.
+When playback starts, the stream's frame rate is read and mapped onto one of two television refresh-rate families: 25/50fps uses 50Hz, while 23.976/24, 29.97/30 and 59.94/60fps use 60Hz. Film playback therefore never switches the display to 24Hz. **Only the refresh rate changes; the resolution never does.** Other source rates leave the display alone. Closing the player hands the choice back to the system.
+
+Where the rate comes from depends on the player. Windows reads it from media_kit (`container-fps`). Media3 reports none to Dart, so on Android the host reads it from the stream itself, on a background thread once playback is under way: the video track's declared rate via `MediaExtractor` — which is what a live transport stream carries — falling back to frame count over running time for a recording that declares none. A stream it cannot read leaves the display alone. The answer is kept for the stream being watched, so a retry does not open a second connection to the provider to ask again.
+
+When the display is actually switched, the control bar says so beside the title — `50fps · 50Hz` — so the match can be seen to have happened rather than taken on trust. Nothing is shown when the rate could not be read or the display had no matching mode.
 
 This needs Android 6 or newer, and a display that reports more than one mode. Where either is missing, nothing happens and playback is unaffected. On Fire TV, leave the system's **Display > Match original frame rate** setting on.
 
@@ -123,13 +133,13 @@ The `+n` build number is what decides whether an update is offered — it matche
 { "version": "0.4.0", "build": 4, "notes": "What changed." }
 ```
 
-**Settings** in the title bar shows the installed version and checks the manifest as it opens:
+The title bar carries the app's own mark rather than the word IPTV, and **Settings** shows the installed version and checks the manifest as it opens:
 
 - A published build **newer** than the installed one is offered, with its notes.
 - A build that is the same or older shows *This is the latest version* and offers **Check again** instead of a download, so the same package is never fetched twice.
 - A check that fails still allows updating: a missing or unreachable manifest must not be able to block updates altogether.
 
-Choosing **Update** downloads the package and hands it to the Android system installer, which asks you to confirm — nothing installs silently, and the device must be set to allow this app to install unknown apps. A download in progress can be cancelled, and a part-written package is deleted rather than left for the installer.
+Choosing **Update** downloads `app-release.zip`, unpacks the package out of it on the host, and hands that to the Android system installer, which asks you to confirm — nothing installs silently, and the device must be set to allow this app to install unknown apps. A download in progress can be cancelled, and a part-written archive is deleted rather than left behind. Releases are published zipped because an APK stores its native libraries uncompressed, so the archive is a good deal smaller to pull down; the plain APK is published as well, for copies installed before this existed.
 
 Updates are Android-only; on Windows the button is disabled, since the published artefact is an APK.
 
@@ -137,11 +147,13 @@ Updates are Android-only; on Windows the button is disabled, since the published
 
 ```powershell
 flutter build apk --release
+Compress-Archive -Path build/app/outputs/flutter-apk/app-release.apk -DestinationPath build/app/outputs/flutter-apk/app-release.zip -CompressionLevel Optimal -Force
+az storage blob upload --account-name hookmanstatic --container-name html --name iptv/app-release.zip --file build/app/outputs/flutter-apk/app-release.zip --content-type application/zip --overwrite --auth-mode key
 az storage blob upload --account-name hookmanstatic --container-name html --name iptv/app-release.apk --file build/app/outputs/flutter-apk/app-release.apk --content-type application/vnd.android.package-archive --overwrite --auth-mode key
 az storage blob upload --account-name hookmanstatic --container-name html --name iptv/version.json --file release/version.json --content-type application/json --overwrite --auth-mode key
 ```
 
-Upload the package first: a manifest that advertises a build the package does not yet contain sends devices to the old APK.
+`release/publish.ps1` does all of this in one go. Upload the packages first: a manifest that advertises a build they do not yet contain sends devices to the old one.
 
 ## Playback errors on slow devices
 

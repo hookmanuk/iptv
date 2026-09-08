@@ -45,6 +45,7 @@ class WatchProgress {
 class Library extends ChangeNotifier {
   Library(this.preferences) {
     try {
+      browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
       final saved = preferences.getString('library.v1');
       if (saved != null) {
         final json = jsonDecode(saved) as Map<String, dynamic>;
@@ -60,6 +61,12 @@ class Library extends ChangeNotifier {
         // unordered set to the same field, so any order is acceptable input.
         _setFavorites((json['favorites'] as List).cast<String>());
         sourceName = json['sourceName'] as String? ?? 'My playlist';
+      }
+      // Favourites moved to a key of their own; the copy inside the library
+      // payload above is only a fallback for a library saved before that.
+      final savedFavorites = preferences.getString(_favoritesKey);
+      if (savedFavorites != null) {
+        _setFavorites((jsonDecode(savedFavorites) as List).cast<String>());
       }
       final savedAccount = preferences.getString('xtream.account');
       if (savedAccount != null) {
@@ -91,6 +98,12 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// Favourites are written under their own key as well as inside the library
+  /// payload. Reordering them must not re-encode and rewrite a catalogue of
+  /// tens of thousands of channels on every nudge of an arrow key.
+  static const _favoritesKey = 'favorites.v1';
+  static const _browserOnStartKey = 'settings.browserOnStart';
+
   final SharedPreferences preferences;
   List<Channel> channels = [];
 
@@ -102,7 +115,17 @@ class Library extends ChangeNotifier {
   List<String> favorites = [];
   Set<String> _favoriteUrls = {};
 
+  /// [favoriteChannels] resolved against the current playlist. Rebuilding it
+  /// walks every channel, and the home screen asks for it several times per
+  /// frame, so it is kept until something changes it.
+  List<Channel>? _favoriteChannels;
+  Future<void> _pendingFavorites = Future.value();
+
   String sourceName = 'My library';
+
+  /// Whether the channel browser opens with the app. On by default: choosing
+  /// something to watch is what most sessions start with.
+  bool browserOnStart = true;
   String? loadError;
   Future<void> _pending = Future.value();
 
@@ -257,6 +280,15 @@ class Library extends ChangeNotifier {
     return operation;
   }
 
+  Future<void> setBrowserOnStart(bool value) async {
+    if (browserOnStart == value) return;
+    browserOnStart = value;
+    notifyListeners();
+    if (!await preferences.setBool(_browserOnStartKey, value)) {
+      throw StateError('Could not save your settings.');
+    }
+  }
+
   bool isFavorite(String url) => _favoriteUrls.contains(url);
 
   List<Channel> channelsOfKind(MediaKind kind) =>
@@ -268,8 +300,10 @@ class Library extends ChangeNotifier {
   /// The favourite channels in display order, skipping any that the current
   /// playlist no longer contains.
   List<Channel> get favoriteChannels {
+    final cached = _favoriteChannels;
+    if (cached != null) return cached;
     final byUrl = {for (final channel in channels) channel.url: channel};
-    return [
+    return _favoriteChannels = [
       for (final url in favorites)
         if (byUrl[url] != null) byUrl[url]!,
     ];
@@ -278,6 +312,7 @@ class Library extends ChangeNotifier {
   void _setFavorites(Iterable<String> urls) {
     favorites = [];
     _favoriteUrls = {};
+    _favoriteChannels = null;
     for (final url in urls) {
       if (_favoriteUrls.add(url)) favorites.add(url);
     }
@@ -294,6 +329,7 @@ class Library extends ChangeNotifier {
     channels = imported;
     sourceName = name;
     this.account = account;
+    _favoriteChannels = null;
     final kept = imported.map((channel) => channel.url).toSet();
     _setFavorites(favorites.where(kept.contains));
     return _save();
@@ -302,6 +338,7 @@ class Library extends ChangeNotifier {
   Future<void> add(Channel channel) {
     if (!channels.any((item) => item.url == channel.url)) {
       channels = [...channels, channel];
+      _favoriteChannels = null;
     }
     return _save();
   }
@@ -314,7 +351,8 @@ class Library extends ChangeNotifier {
       _favoriteUrls.add(channel.url);
       favorites.add(channel.url);
     }
-    return _save();
+    _favoriteChannels = null;
+    return _saveFavorites();
   }
 
   /// Moves [url] into the place currently held by [targetUrl], shifting the
@@ -327,7 +365,22 @@ class Library extends ChangeNotifier {
     if (from < 0 || to < 0 || from == to) return Future.value();
     favorites.removeAt(from);
     favorites.insert(to, url);
-    return _save();
+    _favoriteChannels = null;
+    return _saveFavorites();
+  }
+
+  /// Writes only the favourites. Starring and reordering are the two things
+  /// done repeatedly on a remote, and neither touches the channel list.
+  Future<void> _saveFavorites() {
+    final payload = jsonEncode(favorites);
+    notifyListeners();
+    final operation = _pendingFavorites.then((_) async {
+      if (!await preferences.setString(_favoritesKey, payload)) {
+        throw StateError('Could not save your favourites.');
+      }
+    });
+    _pendingFavorites = operation.catchError((Object _) {});
+    return operation;
   }
 
   Future<void> _save() {
@@ -336,11 +389,16 @@ class Library extends ChangeNotifier {
       'favorites': favorites,
       'sourceName': sourceName,
     });
+    final favoritePayload = jsonEncode(favorites);
     final savedAccount = account;
     notifyListeners();
     final operation = _pending.then((_) async {
       if (!await preferences.setString('library.v1', payload)) {
         throw StateError('Could not save the library.');
+      }
+      // Kept in step with the payload above, which an import can prune.
+      if (!await preferences.setString(_favoritesKey, favoritePayload)) {
+        throw StateError('Could not save your favourites.');
       }
       final stored = savedAccount == null
           ? await preferences.remove('xtream.account')

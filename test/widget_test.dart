@@ -8,9 +8,13 @@ import 'package:iptv/remote_search_field.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  Future<Library> library() async {
+  /// The browser opens with the app by default; these tests start from the
+  /// home screen unless they say otherwise.
+  Future<Library> library({bool browserOnStart = false}) async {
     SharedPreferences.setMockInitialValues({});
-    return Library(await SharedPreferences.getInstance());
+    final store = Library(await SharedPreferences.getInstance());
+    await store.setBrowserOnStart(browserOnStart);
+    return store;
   }
 
   testWidgets('empty library renders on a narrow phone and desktop', (
@@ -28,6 +32,87 @@ void main() {
       expect(tester.takeException(), isNull);
     }
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('the browser opens with the app and takes the focus', (
+    tester,
+  ) async {
+    final store = await library(browserOnStart: true);
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news', group: 'News'),
+      Channel(name: 'Cinema', url: 'https://example.com/cinema'),
+    ], 'Playlist');
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
+    expect(
+      Focus.of(
+        tester.element(
+          find.byKey(const ValueKey('channel-https://example.com/news')),
+        ),
+      ).hasPrimaryFocus,
+      isTrue,
+    );
+  });
+
+  testWidgets('left from the leftmost favourite reaches the browser', (
+    tester,
+  ) async {
+    final store = await library();
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+      Channel(name: 'Sport', url: 'https://example.com/sport'),
+    ], 'Playlist');
+    await store.toggleFavorite(
+      const Channel(name: 'Sport', url: 'https://example.com/sport'),
+    );
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('kind-switch')), findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
+    expect(
+      Focus.of(
+        tester.element(
+          find.byKey(const ValueKey('channel-https://example.com/news')),
+        ),
+      ).hasPrimaryFocus,
+      isTrue,
+    );
+  });
+
+  testWidgets('starring a channel leaves the focus on its own row', (
+    tester,
+  ) async {
+    final store = await library(browserOnStart: true);
+    await store.replace(const [
+      Channel(name: 'One', url: 'https://example.com/one'),
+      Channel(name: 'Two', url: 'https://example.com/two'),
+      Channel(name: 'Three', url: 'https://example.com/three'),
+    ], 'Playlist');
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+
+    final middle = find.byKey(const ValueKey('channel-https://example.com/two'));
+    Focus.of(tester.element(middle)).requestFocus();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Add favourite').at(1));
+    await tester.pumpAndSettle();
+
+    expect(store.favorites, ['https://example.com/two']);
+    // The rebuild must not carry the focus onto a neighbouring row.
+    expect(Focus.of(tester.element(middle)).hasPrimaryFocus, isTrue);
   });
 
   testWidgets('favourites are the home view and the browser starts hidden', (

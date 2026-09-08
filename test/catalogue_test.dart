@@ -49,6 +49,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = Library(await SharedPreferences.getInstance());
     await store.replace(catalogue, 'example.com', account: withAccount);
+    // These tests start from the home screen, so the browser is left closed
+    // rather than opening with the app as it does by default.
+    await store.setBrowserOnStart(false);
     return store;
   }
 

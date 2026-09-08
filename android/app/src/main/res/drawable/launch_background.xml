@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The launch screen is black so starting the app never flashes white
-     before the dark interface appears. -->
+<!-- The launch screen is the IPTV mark on black, so starting the app never
+     flashes white before the dark interface appears. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@android:color/black" />
+    <item android:drawable="@drawable/splash_logo" android:gravity="center" />
 </layer-list>

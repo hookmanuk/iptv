@@ -39,6 +39,9 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = Library(await SharedPreferences.getInstance());
     await store.replace(catalogue, 'example.com', account: account);
+    // These tests start from the home screen, so the browser is left closed
+    // rather than opening with the app as it does by default.
+    await store.setBrowserOnStart(false);
     return store;
   }
 
@@ -286,6 +289,7 @@ void main() {
   testWidgets('a film in the player favourites itself', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = Library(await SharedPreferences.getInstance());
+    await store.setBrowserOnStart(false);
     const film = Channel(
       name: 'A Film',
       url: 'https://example.com/movie/7.mkv',
@@ -561,6 +565,16 @@ void main() {
     await tester.tap(find.byTooltip('Forward 30 seconds'));
     await tester.tap(find.byTooltip('Turn subtitles on'));
     await tester.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+    // While the control bar is up the directional buttons belong to it: a
+    // remote has no other way to move between its buttons.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(seeks, const [Duration(seconds: -30), Duration(seconds: 30)]);
+
+    // Once it has faded, they skip through the stream instead.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
@@ -573,6 +587,44 @@ void main() {
       Duration(seconds: 30),
     ]);
     expect(subtitleToggles, 1);
+    // Skipping leaves the picture clear, so the next press skips again.
+    expect(
+      tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
+      0,
+    );
+  });
+
+  testWidgets('Back leaves the player in one press and keeps the browser', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    await pumpAndOpenSeries(tester, store, stubPlayer: true);
+    await tester.tap(find.text('A Series'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Episode 2'));
+    await tester.pumpAndSettle();
+
+    // The controls have faded, which used to spend the first Back on bringing
+    // them back and the second on the screen behind the player.
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    // Escape stands in for the remote's Back, which the test binding has no
+    // physical key for; the player treats the two the same.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // Back in the episode list, on the episode that was just playing.
+    expect(find.text('Episode 1'), findsOneWidget);
+    final played = find.byKey(
+      const ValueKey('channel-https://example.com/series/12.mkv'),
+    );
+    expect(Focus.of(tester.element(played)).hasPrimaryFocus, isTrue);
+
+    // A second press on the heels of the first belongs to leaving the player,
+    // not to the list behind it.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Episode 1'), findsOneWidget);
   });
 
   testWidgets(

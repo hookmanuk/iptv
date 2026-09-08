@@ -4,11 +4,14 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'library.dart';
 import 'system_channel.dart';
 
-/// Where release builds are published.
+/// Where release builds are published. The package is published zipped: an
+/// APK keeps its native libraries uncompressed, so the archive is a good deal
+/// smaller to pull down over a home connection.
 const updateUrl =
-    'https://hookmanstatic.blob.core.windows.net/html/iptv/app-release.apk';
+    'https://hookmanstatic.blob.core.windows.net/html/iptv/app-release.zip';
 
 /// Published beside the package, so the installed build can be compared
 /// against the latest one without downloading it first.
@@ -43,9 +46,9 @@ class ReleaseInfo {
 /// Reads the published release details. Replaceable for tests.
 typedef ReleaseChecker = Future<ReleaseInfo?> Function();
 
-/// Downloads the update package, reporting progress from 0 to 1, and returns
-/// the file it wrote — or null if [cancelled] went true part-way through.
-/// Replaceable for tests.
+/// Downloads the update, reporting progress from 0 to 1, and returns the
+/// package ready to install — or null if [cancelled] went true part-way
+/// through. Replaceable for tests.
 typedef UpdateDownloader =
     Future<String?> Function(
       void Function(double progress) onProgress,
@@ -55,11 +58,14 @@ typedef UpdateDownloader =
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
+    required this.library,
     this.downloader,
     this.installer,
     this.checker,
   });
 
+  /// Holds the viewer's preferences as well as the playlist.
+  final Library library;
   final UpdateDownloader? downloader;
   final Future<bool> Function(String path)? installer;
   final ReleaseChecker? checker;
@@ -161,6 +167,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  void _setBrowserOnStart(bool value) {
+    // The library holds the setting; writing it out is best-effort, since
+    // losing a preference is not worth interrupting the dialog for.
+    unawaited(
+      widget.library.setBrowserOnStart(value).catchError((Object _) {}),
+    );
+    setState(() {});
+  }
+
   void _cancel() {
     if (_stage != _Stage.downloading) return;
     setState(() => _cancelRequested = true);
@@ -212,13 +227,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  /// Streams the package to the path the host sets aside for it, so the
-  /// installer can read it back.
+  /// Streams the published archive to the path the host sets aside for it,
+  /// then unpacks the package inside it so the installer can read it back.
   static Future<String?> _downloadUpdate(
     void Function(double progress) onProgress,
     bool Function() cancelled,
   ) async {
-    final path = await SystemChannel.updateFilePath();
+    final path = await SystemChannel.updateArchivePath();
     if (path == null) throw StateError('No update location on this platform.');
     final client = http.Client();
     try {
@@ -254,7 +269,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return null;
       }
       if (received == 0) throw StateError('Empty download.');
-      return path;
+      final package = await SystemChannel.unpackUpdate(path);
+      if (package == null) throw StateError('The archive could not be opened.');
+      return package;
     } finally {
       client.close();
     }
@@ -280,7 +297,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               key: const Key('app-version'),
               style: const TextStyle(color: Colors.white70),
             ),
-            const Divider(height: 32),
+            const Divider(height: 24),
+            SwitchListTile(
+              key: const Key('browser-on-start'),
+              contentPadding: EdgeInsets.zero,
+              value: widget.library.browserOnStart,
+              onChanged: _setBrowserOnStart,
+              title: const Text('Show all channels on start'),
+              subtitle: const Text(
+                'Opens the channel list with the app, ready to pick from.',
+                style: TextStyle(height: 1.4),
+              ),
+            ),
+            const Divider(height: 24),
             Text(
               key: const Key('update-status'),
               switch ((canUpdate, _check)) {
