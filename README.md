@@ -1,6 +1,6 @@
 # Tuner IPTV
 
-A Flutter IPTV player for Windows and Android. Sign in with Xtream Codes or import an M3U playlist from a URL or local file, search channels, filter categories, save favourites, and play HTTP/HTTPS streams with fullscreen controls. Direct stream URLs can also be added from the **+** menu.
+A Flutter IPTV player for Windows, Android phones/tablets and Android TV. Sign in with Xtream Codes or import an M3U playlist from a URL or local file, search channels, filter categories, save favourites, and play HTTP/HTTPS streams with fullscreen controls. Direct stream URLs can also be added from the **+** menu.
 
 ## Run
 
@@ -37,6 +37,7 @@ Run  `flutter test --no-pub`. API tests use HTTP MockClient responses and login 
 - No channel subscription or playlist is bundled. Supply your own sources.
 - Supports extended M3U names, groups, logos, relative network URLs, and VLC user-agent/referrer directives. Channel URLs must use HTTP or HTTPS. HLS manifests should be opened using **Open stream**, rather than imported as channel lists.
 - HTTP is enabled on Android for providers using unencrypted streams.
+- The same responsive interface is used on Windows, touch devices and Android TV. Touch targets are at least 52 px; TV remotes and keyboards can move focus with the directional buttons and activate the focused control with OK/Enter. The focused channel has a bright outline, and Back closes the player before leaving the app.
 - Playlist imports are limited to 10 MB. EPG, catch-up, recording, DRM and Android TV remote-specific navigation are not part of this initial version.
 
 Playback uses [media_kit](https://pub.dev/packages/media_kit) and its native video libraries. Provider availability and codec support determine which streams play.

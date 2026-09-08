@@ -1,7 +1,7 @@
 name: iptv
 description: A personal IPTV player for Windows and Android.
 publish_to: none
-version: 0.2.0+2
+version: 0.3.0+3
 environment:
   sdk: ^3.11.4
 dependencies:

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'channel.dart';
+import 'channel_tile.dart';
 import 'library.dart';
 import 'playback.dart';
 import 'xtream_api.dart';
@@ -44,6 +45,21 @@ class TunerApp extends StatelessWidget {
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide.none,
         ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(56, 52),
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          minimumSize: const Size(56, 52),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(minimumSize: const Size(52, 52)),
       ),
     ),
     home: HomeScreen(library: library, xtreamLoader: xtreamLoader),
@@ -286,79 +302,95 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.library,
-    builder: (context, _) => Scaffold(
-      resizeToAvoidBottomInset: _selected == null,
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0C1017),
-        toolbarHeight: 76,
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.sensors, color: Color(0xFF8AE8BE)),
-            SizedBox(width: 12),
-            Text(
-              'TUNER',
-              style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 3),
-            ),
-          ],
-        ),
-        actions: [
-          PopupMenuButton<String>(
-            enabled: !_busy,
-            tooltip: 'Add channels',
-            icon: const Icon(Icons.add_circle_outline),
-            onSelected: (value) {
-              if (value == 'xtream') {
-                _importXtream();
-              } else if (value == 'stream') {
-                _openStream();
-              } else {
-                _import(fromFile: value == 'file');
-              }
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'xtream', child: Text('Xtream Codes login')),
-              PopupMenuItem(value: 'url', child: Text('Import playlist URL')),
-              PopupMenuItem(value: 'file', child: Text('Import M3U file')),
-              PopupMenuItem(value: 'stream', child: Text('Open stream')),
+    builder: (context, _) => PopScope(
+      canPop: _selected == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selected != null) {
+          setState(() => _selected = null);
+        }
+      },
+      child: Scaffold(
+        resizeToAvoidBottomInset: _selected == null,
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0C1017),
+          toolbarHeight: 76,
+          title: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.sensors, color: Color(0xFF8AE8BE)),
+              SizedBox(width: 12),
+              Text(
+                'TUNER',
+                style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 3),
+              ),
             ],
           ),
-          const SizedBox(width: 12),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            if (_busy) const LinearProgressIndicator(minHeight: 2),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  if (constraints.maxWidth >= 900) {
-                    return Row(
-                      children: [
-                        SizedBox(width: 350, child: _channelBrowser()),
-                        const VerticalDivider(width: 1),
-                        Expanded(child: _watchArea()),
-                      ],
-                    );
-                  }
-                  return Column(
-                    children: [
-                      if (_selected != null)
-                        SizedBox(
-                          height: (constraints.maxWidth * 9 / 16 + 60).clamp(
-                            150.0,
-                            constraints.maxHeight * 0.55,
-                          ),
-                          child: _watchArea(compact: true),
-                        ),
-                      Expanded(child: _channelBrowser()),
-                    ],
-                  );
-                },
-              ),
+          actions: [
+            PopupMenuButton<String>(
+              key: const Key('add-channels-menu'),
+              enabled: !_busy,
+              tooltip: 'Add channels',
+              icon: const Icon(Icons.add_circle_outline),
+              onSelected: (value) {
+                if (value == 'xtream') {
+                  _importXtream();
+                } else if (value == 'stream') {
+                  _openStream();
+                } else {
+                  _import(fromFile: value == 'file');
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'xtream',
+                  child: Text('Xtream Codes login'),
+                ),
+                PopupMenuItem(value: 'url', child: Text('Import playlist URL')),
+                PopupMenuItem(value: 'file', child: Text('Import M3U file')),
+                PopupMenuItem(value: 'stream', child: Text('Open stream')),
+              ],
             ),
+            const SizedBox(width: 12),
           ],
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              if (_busy) const LinearProgressIndicator(minHeight: 2),
+              Expanded(
+                child: FocusTraversalGroup(
+                  policy: ReadingOrderTraversalPolicy(),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      if (constraints.maxWidth >= 900) {
+                        return Row(
+                          children: [
+                            SizedBox(
+                              width: constraints.maxWidth >= 1400 ? 430 : 370,
+                              child: _channelBrowser(),
+                            ),
+                            const VerticalDivider(width: 1),
+                            Expanded(child: _watchArea()),
+                          ],
+                        );
+                      }
+                      return Column(
+                        children: [
+                          if (_selected != null)
+                            SizedBox(
+                              height: (constraints.maxWidth * 9 / 16 + 60)
+                                  .clamp(150.0, constraints.maxHeight * 0.55),
+                              child: _watchArea(compact: true),
+                            ),
+                          Expanded(child: _channelBrowser()),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     ),
@@ -379,6 +411,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   channel.group.toLowerCase().contains(query)),
         )
         .toList();
+    if (library.channels.isEmpty) return _emptyLibrary();
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
@@ -458,9 +491,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-        if (library.channels.isEmpty)
-          SliverFillRemaining(hasScrollBody: false, child: _emptyLibrary())
-        else if (visible.isEmpty)
+        if (visible.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Center(
@@ -479,63 +510,20 @@ class _HomeScreenState extends State<HomeScreen> {
             itemBuilder: (context, index) {
               final channel = visible[index];
               final active = _selected?.url == channel.url;
-              return ListTile(
+              return ChannelTile(
+                channel: channel,
                 selected: active,
-                selectedTileColor: const Color(0xFF1B332F),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 4,
-                ),
-                leading: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: channel.logo == null
-                        ? _channelIcon()
-                        : Image.network(
-                            channel.logo!,
-                            fit: BoxFit.contain,
-                            errorBuilder: (_, _, _) => _channelIcon(),
-                          ),
-                  ),
-                ),
-                title: Text(
-                  channel.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  channel.group,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: IconButton(
-                  tooltip: library.favorites.contains(channel.url)
-                      ? 'Remove favourite'
-                      : 'Add favourite',
-                  onPressed: () => _persist(library.toggleFavorite(channel)),
-                  icon: Icon(
-                    library.favorites.contains(channel.url)
-                        ? Icons.star_rounded
-                        : Icons.star_outline_rounded,
-                    color: library.favorites.contains(channel.url)
-                        ? const Color(0xFF8AE8BE)
-                        : Colors.white38,
-                  ),
-                ),
-                onTap: () => setState(() => _selected = channel),
+                favorite: library.favorites.contains(channel.url),
+                autofocus: index == 0,
+                onToggleFavorite: () =>
+                    _persist(library.toggleFavorite(channel)),
+                onPlay: () => setState(() => _selected = channel),
               );
             },
           ),
       ],
     );
   }
-
-  Widget _channelIcon() => const ColoredBox(
-    color: Color(0xFF202A36),
-    child: Icon(Icons.tv_rounded, size: 22, color: Colors.white54),
-  );
 
   Widget _emptyLibrary() => Center(
     child: SingleChildScrollView(
@@ -562,6 +550,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
+            autofocus: true,
             onPressed: _busy ? null : _importXtream,
             icon: const Icon(Icons.login),
             label: const Text('Xtream Codes login'),

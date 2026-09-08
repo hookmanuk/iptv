@@ -40,14 +40,17 @@ void main() {
     await tester.pumpWidget(TunerApp(library: store));
     expect(tester.takeException(), isNull);
     await tester.scrollUntilVisible(
-      find.widgetWithText(ListTile, 'News'),
+      find.byKey(const ValueKey('channel-https://example.com/news')),
       100,
       scrollable: find.byWidgetPredicate(
         (widget) =>
             widget is Scrollable && widget.axisDirection == AxisDirection.down,
       ),
     );
-    expect(find.widgetWithText(ListTile, 'News'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('channel-https://example.com/news')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('search and favourites filter channels', (tester) async {
@@ -68,13 +71,19 @@ void main() {
     await tester.enterText(find.byType(TextField), 'Cinema');
     await tester.pump();
     expect(find.text('World News'), findsNothing);
-    expect(find.widgetWithText(ListTile, 'Cinema'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('channel-https://example.com/cinema')),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '');
     await tester.tap(find.text('Favourites'));
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(ListTile, 'Cinema'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('channel-https://example.com/cinema')),
+      findsOneWidget,
+    );
     expect(find.text('World News'), findsNothing);
     final restored = Library(store.preferences);
     expect(restored.channels.length, 2);
