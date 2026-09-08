@@ -99,7 +99,7 @@ Each episode row shows a progress bar, and finished ones a tick. An episode's me
 
 Playback is always fullscreen, on every platform. The controls fade out after four seconds and come back on any key, tap or pointer movement; the first press after they fade only brings them back, so nothing is triggered by accident. Escape or Back closes the player.
 
-All video is decoded in software for consistent playback across devices and driver implementations. The decoded picture is still rendered through the GPU-backed video surface. This uses more CPU than hardware decoding, particularly for high-resolution video, but avoids hardware-codec corruption such as coloured blocks and frozen frames.
+On Android, playback uses AndroidX Media3/ExoPlayer with a lightweight native `SurfaceView`. Video and audio therefore use the Fire TV's native codec pipeline, including Dolby audio negotiation, while embedded subtitle tracks remain selectable from the app's subtitle button. Windows continues to use media_kit.
 
 A failed stream keeps its controls up rather than fading them away, and OK retries it from wherever focus happens to be — the Retry button on the overlay cannot be reached by a remote.
 

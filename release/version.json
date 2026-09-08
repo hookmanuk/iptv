@@ -1,5 +1,5 @@
 {
-    "version": "0.4.8",
-    "build": 12,
-    "notes": "Improves TV navigation, playback controls, retries and media details, with hardware video decoding restored."
+    "version": "0.4.11",
+    "build": 15,
+    "notes": "Improves TV navigation, playback controls, retries and media details, and moves Android playback to the native Media3 pipeline while retaining embedded subtitles."
 }

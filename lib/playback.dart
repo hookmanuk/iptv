@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:better_native_video_player/better_native_video_player.dart';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -85,7 +87,278 @@ class Playback extends StatefulWidget {
   final void Function(Duration position, Duration duration)? onProgress;
 
   @override
-  State<Playback> createState() => _PlaybackState();
+  // ignore: no_logic_in_create_state
+  State<Playback> createState() => _createPlaybackState();
+}
+
+// Android and desktop intentionally use different native playback engines.
+State<Playback> _createPlaybackState() =>
+    Platform.isAndroid ? _AndroidPlaybackState() : _PlaybackState();
+
+int _nextNativePlayerId = 1;
+
+/// Android playback uses the platform Media3 pipeline. Unlike libmpv's
+/// Android backend, this delegates video, Dolby audio and embedded subtitle
+/// tracks to the same media stack used by native Fire TV applications.
+class _AndroidPlaybackState extends State<Playback> {
+  static const _defaultGrace = Duration(seconds: 15);
+  static const _reportEvery = Duration(seconds: 5);
+
+  late final NativeVideoPlayerController _player;
+  final _subscriptions = <StreamSubscription<Object?>>[];
+  List<NativeVideoPlayerSubtitleTrack> _subtitleTracks = const [];
+  Timer? _graceTimer;
+  String? _pendingError;
+  String? _error;
+  bool _started = false;
+  bool _buffered = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  DateTime _lastReport = DateTime.fromMillisecondsSinceEpoch(0);
+  int _openGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    NativeVideoPlayerConfig.global = const NativeVideoPlayerConfig(
+      lightweightInlineViews: true,
+      loadTimeout: Duration(seconds: 30),
+    );
+    _player = NativeVideoPlayerController(
+      id: _nextNativePlayerId++,
+      autoPlay: true,
+      allowsPictureInPicture: false,
+      canStartPictureInPictureAutomatically: false,
+      lockToLandscape: false,
+      showNativeControls: false,
+    );
+    _player.addActivityListener(_onActivity);
+    _player.addControlListener(_onControl);
+    _subscriptions.addAll([
+      _player.positionStream.listen((position) {
+        if (position > Duration.zero) _markStarted();
+        _position = position;
+        final now = DateTime.now();
+        if (now.difference(_lastReport) >= _reportEvery) {
+          _lastReport = now;
+          _publishProgress();
+        }
+      }),
+      _player.durationStream.listen((duration) => _duration = duration),
+    ]);
+    _bindController();
+    unawaited(_open());
+  }
+
+  void _bindController() => widget.controller?.bind(
+    togglePlayback: _togglePlayback,
+    seekBy: _seekBy,
+    toggleSubtitles: _toggleSubtitles,
+  );
+
+  @override
+  void didUpdateWidget(covariant Playback oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.unbind();
+      _bindController();
+    }
+    if (oldWidget.channel.url != widget.channel.url ||
+        oldWidget.channel.headers != widget.channel.headers ||
+        oldWidget.retryToken != widget.retryToken) {
+      unawaited(_open());
+    }
+  }
+
+  void _onActivity(PlayerActivityEvent event) {
+    switch (event.state) {
+      case PlayerActivityState.playing:
+        widget.controller?.update(isPlaying: true);
+        _markStarted();
+      case PlayerActivityState.paused:
+      case PlayerActivityState.completed:
+      case PlayerActivityState.stopped:
+        widget.controller?.update(isPlaying: false);
+      case PlayerActivityState.buffering:
+        _buffered = true;
+      case PlayerActivityState.loaded:
+        if (_buffered) _markStarted();
+        unawaited(_refreshSubtitles());
+      case PlayerActivityState.error:
+        _reportError(
+          'This stream could not be played. Check the source or try again.',
+        );
+      case PlayerActivityState.idle:
+      case PlayerActivityState.initializing:
+      case PlayerActivityState.initialized:
+      case PlayerActivityState.loading:
+        break;
+    }
+  }
+
+  void _onControl(PlayerControlEvent event) {
+    if (event.state == PlayerControlState.subtitleTrackChanged) {
+      unawaited(_refreshSubtitles());
+    }
+  }
+
+  Future<void> _refreshSubtitles() async {
+    try {
+      final tracks = await _player.getAvailableSubtitleTracks();
+      if (!mounted) return;
+      _subtitleTracks = tracks.where((track) => !track.isOff).toList();
+      widget.controller?.update(
+        subtitlesAvailable: _subtitleTracks.isNotEmpty,
+        subtitlesOn: tracks.any((track) => track.isSelected && !track.isOff),
+      );
+    } catch (_) {
+      // Track discovery may race a live manifest refresh. A later player event
+      // retries it without interrupting playback.
+    }
+  }
+
+  void _setError(String? message) {
+    if (_error == message || !mounted) return;
+    setState(() => _error = message);
+    final report = widget.onErrorChanged;
+    if (report == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) report(message != null);
+    });
+  }
+
+  void _markStarted() {
+    if (_started) return;
+    _started = true;
+    _pendingError = null;
+    _graceTimer?.cancel();
+    _setError(null);
+  }
+
+  void _reportError([String? message]) {
+    if (_started || !mounted) return;
+    _pendingError =
+        message ??
+        'This stream could not be played. Check the source or try again.';
+    _graceTimer ??= Timer(widget.startupGrace ?? _defaultGrace, () {
+      if (!mounted || _started || _pendingError == null) return;
+      _setError(_pendingError);
+    });
+  }
+
+  void _publishProgress() {
+    if (_duration > Duration.zero && _position > Duration.zero) {
+      widget.onProgress?.call(_position, _duration);
+    }
+  }
+
+  Future<void> _togglePlayback() => _player.activityState.isPlaying
+      ? _player.pause()
+      : _player.play();
+
+  Future<void> _seekBy(Duration delta) async {
+    var target = _position + delta;
+    if (target < Duration.zero) target = Duration.zero;
+    if (_duration > Duration.zero && target > _duration) target = _duration;
+    await _player.seekTo(target);
+  }
+
+  Future<void> _toggleSubtitles() async {
+    await _refreshSubtitles();
+    if (widget.controller?.subtitlesEnabled ?? false) {
+      await _player.setSubtitleTrack(NativeVideoPlayerSubtitleTrack.off());
+      widget.controller?.update(subtitlesOn: false);
+    } else if (_subtitleTracks.isNotEmpty) {
+      await _player.setSubtitleTrack(_subtitleTracks.first);
+      widget.controller?.update(subtitlesOn: true);
+    }
+  }
+
+  Future<void> _open() async {
+    final generation = ++_openGeneration;
+    _graceTimer?.cancel();
+    _graceTimer = null;
+    _started = false;
+    _buffered = false;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _pendingError = null;
+    _subtitleTracks = const [];
+    widget.controller?.update(
+      isPlaying: true,
+      subtitlesOn: false,
+      subtitlesAvailable: false,
+    );
+    _setError(null);
+    try {
+      await _player.initialize();
+      if (!mounted || generation != _openGeneration) return;
+      await _player.load(
+        url: widget.channel.url,
+        headers: widget.channel.headers,
+        startAt: widget.startAt,
+        force: true,
+      );
+      if (!mounted || generation != _openGeneration) return;
+      await _player.setSubtitleTrack(NativeVideoPlayerSubtitleTrack.off());
+      await _refreshSubtitles();
+    } catch (_) {
+      _reportError('Unable to open this stream.');
+    }
+  }
+
+  @override
+  void dispose() {
+    _publishProgress();
+    _graceTimer?.cancel();
+    _openGeneration++;
+    widget.controller?.unbind();
+    _player.removeActivityListener(_onActivity);
+    _player.removeControlListener(_onControl);
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
+    unawaited(_player.dispose());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: Colors.black,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        NativeVideoPlayer(controller: _player),
+        if (_error != null)
+          ColoredBox(
+            color: const Color(0xE610151D),
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.signal_wifi_connected_no_internet_4,
+                      size: 32,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(_error!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      autofocus: true,
+                      onPressed: _open,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
 }
 
 class _PlaybackState extends State<Playback> {
@@ -121,8 +394,6 @@ class _PlaybackState extends State<Playback> {
   void initState() {
     super.initState();
     _player = Player();
-    // Keep media_kit's automatic hardware decoder selection. TV hardware
-    // needs it to sustain high-resolution and high-frame-rate streams.
     _controller = VideoController(_player);
     widget.controller?.bind(
       togglePlayback: _player.playOrPause,
@@ -294,14 +565,12 @@ class _PlaybackState extends State<Playback> {
       if (!mounted || generation != _openGeneration) return;
       await _player.open(
         Media(widget.channel.url, httpHeaders: widget.channel.headers),
-        play: false,
       );
       if (!mounted || generation != _openGeneration) return;
       // Providers often mark a subtitle track as default. Keep captions off
       // until the viewer explicitly enables them.
       await _player.setSubtitleTrack(SubtitleTrack.no());
       widget.controller?.update(subtitlesOn: false);
-      await _player.play();
     } catch (_) {
       _reportError('Unable to open this stream.');
     }
