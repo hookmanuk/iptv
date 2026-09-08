@@ -1,0 +1,21 @@
+name: iptv
+description: A personal IPTV player for Windows and Android.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: ^3.11.4
+dependencies:
+  flutter:
+    sdk: flutter
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
+  http: ^1.2.0
+  file_picker: ^10.0.0
+  shared_preferences: ^2.5.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
