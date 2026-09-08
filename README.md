@@ -1,6 +1,6 @@
 # Tuner IPTV
 
-A Flutter IPTV player for Windows and Android. Import an M3U playlist from a URL or local file, search channels, filter categories, save favourites, and play HTTP/HTTPS streams with fullscreen controls. Direct stream URLs can also be added from the **+** menu.
+A Flutter IPTV player for Windows and Android. Sign in with Xtream Codes or import an M3U playlist from a URL or local file, search channels, filter categories, save favourites, and play HTTP/HTTPS streams with fullscreen controls. Direct stream URLs can also be added from the **+** menu.
 
 ## Run
 
@@ -26,16 +26,30 @@ Windows output: `build/windows/x64/runner/Release/` (distribute the whole folder
 
 The generated Android release configuration uses the development signing key. Configure a private release keystore before publishing or distributing production releases.
 
+## Automated tests
+
+Run  `flutter test --no-pub`. API tests use HTTP MockClient responses and login widget tests inject a fake importer. All example.com URLs and credentials are dummy fixtures; the tests do not authenticate with a real provider. Real-provider login and playback must be checked separately in the app.
+
 ## Behaviour and scope
 
 - Importing a playlist replaces the current channel list. Favourites matching the new URLs are retained.
-- Playlist URLs may contain provider credentials. Channels and their playback headers are saved locally in application preferences, without encryption. There is no server, account, telemetry, or cloud sync.
+- Playlist URLs may contain provider credentials. Channels and their playback headers are saved locally in application preferences, without encryption. There is no Tuner backend, Tuner account, telemetry, or cloud sync.
 - No channel subscription or playlist is bundled. Supply your own sources.
 - Supports extended M3U names, groups, logos, relative network URLs, and VLC user-agent/referrer directives. Channel URLs must use HTTP or HTTPS. HLS manifests should be opened using **Open stream**, rather than imported as channel lists.
 - HTTP is enabled on Android for providers using unencrypted streams.
-- Playlist imports are limited to 10 MB. EPG, Xtream login, catch-up, recording, DRM and Android TV remote-specific navigation are not part of this initial version.
+- Playlist imports are limited to 10 MB. EPG, catch-up, recording, DRM and Android TV remote-specific navigation are not part of this initial version.
 
 Playback uses [media_kit](https://pub.dev/packages/media_kit) and its native video libraries. Provider availability and codec support determine which streams play.
+
+## Xtream Codes login
+
+Choose **Xtream Codes login** on the empty library screen or in the **+** menu. Enter your provider's HTTP/HTTPS server URL (including its port), username and password, then select **Sign in and import**.
+
+The app authenticates through `player_api.php`, fetches `get_live_categories` and `get_live_streams`, and imports live channels with their names, categories and logos. It uses TS streams when allowed, or HLS for HLS-only accounts. Server subpaths and pasted `player_api.php` URLs are supported.
+
+Successful imports replace the current library and retain favourites with matching stream URLs. Failed or cancelled logins leave it intact. Movies, series and EPG are not imported. Sign in again to refresh the channel list.
+
+Xtream playback URLs contain your username and password and are stored in the existing local application preferences without encryption. The login form is not retained separately, and errors never display raw provider responses or request URLs.
 
 ## Git
 

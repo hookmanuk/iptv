@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'channel.dart';
 import 'library.dart';
 import 'playback.dart';
+import 'xtream_api.dart';
+import 'xtream_login_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -17,8 +19,9 @@ Future<void> main() async {
 }
 
 class TunerApp extends StatelessWidget {
-  const TunerApp({super.key, required this.library});
+  const TunerApp({super.key, required this.library, this.xtreamLoader});
   final Library library;
+  final XtreamLoader? xtreamLoader;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -43,13 +46,14 @@ class TunerApp extends StatelessWidget {
         ),
       ),
     ),
-    home: HomeScreen(library: library),
+    home: HomeScreen(library: library, xtreamLoader: xtreamLoader),
   );
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, required this.library});
+  const HomeScreen({super.key, required this.library, this.xtreamLoader});
   final Library library;
+  final XtreamLoader? xtreamLoader;
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
@@ -234,6 +238,32 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _importXtream() async {
+    if (_busy) return;
+
+    try {
+      final result = await showDialog<XtreamImport>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => XtreamLoginDialog(loader: widget.xtreamLoader),
+      );
+      if (!mounted || result == null) return;
+      setState(() {
+        _busy = true;
+        _selected = null;
+        _group = null;
+        _favoritesOnly = false;
+        _search.clear();
+      });
+      await _persist(
+        widget.library.replace(result.channels, result.sourceName),
+      );
+      _message('${result.channels.length} live channels imported.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _openStream() async {
     final url = await _askUrl(playlist: false);
     if (url == null || !mounted) return;
@@ -257,6 +287,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.library,
     builder: (context, _) => Scaffold(
+      resizeToAvoidBottomInset: _selected == null,
       appBar: AppBar(
         backgroundColor: const Color(0xFF0C1017),
         toolbarHeight: 76,
@@ -277,13 +308,16 @@ class _HomeScreenState extends State<HomeScreen> {
             tooltip: 'Add channels',
             icon: const Icon(Icons.add_circle_outline),
             onSelected: (value) {
-              if (value == 'stream') {
+              if (value == 'xtream') {
+                _importXtream();
+              } else if (value == 'stream') {
                 _openStream();
               } else {
                 _import(fromFile: value == 'file');
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(value: 'xtream', child: Text('Xtream Codes login')),
               PopupMenuItem(value: 'url', child: Text('Import playlist URL')),
               PopupMenuItem(value: 'file', child: Text('Import M3U file')),
               PopupMenuItem(value: 'stream', child: Text('Open stream')),
@@ -527,6 +561,12 @@ class _HomeScreenState extends State<HomeScreen> {
             style: TextStyle(color: Colors.white54, height: 1.5),
           ),
           const SizedBox(height: 24),
+          FilledButton.icon(
+            onPressed: _busy ? null : _importXtream,
+            icon: const Icon(Icons.login),
+            label: const Text('Xtream Codes login'),
+          ),
+          const SizedBox(height: 8),
           FilledButton.icon(
             onPressed: _busy ? null : () => _import(fromFile: false),
             icon: const Icon(Icons.link),
