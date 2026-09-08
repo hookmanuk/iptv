@@ -214,14 +214,13 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       final channels = parseM3u(contents, base: base);
       if (!mounted) return;
-      await _persist(widget.library.replace(channels, name));
-      if (!mounted) return;
       setState(() {
         _selected = null;
         _group = null;
         _favoritesOnly = false;
         _search.clear();
       });
+      await _persist(widget.library.replace(channels, name));
       _message('${channels.length} channels imported.');
     } on FormatException catch (error) {
       _message(error.message);
@@ -346,153 +345,155 @@ class _HomeScreenState extends State<HomeScreen> {
                   channel.group.toLowerCase().contains(query)),
         )
         .toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'YOUR CHANNELS',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  letterSpacing: 2,
-                  color: Colors.white54,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                library.sourceName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(
-                  context,
-                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _search,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  hintText: 'Search channels',
-                  prefixIcon: Icon(Icons.search),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: Text('All ${library.channels.length}'),
-                    selected: !_favoritesOnly,
-                    onSelected: (_) => setState(() => _favoritesOnly = false),
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'YOUR CHANNELS',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    letterSpacing: 2,
+                    color: Colors.white54,
                   ),
-                  ChoiceChip(
-                    label: const Text('Favourites'),
-                    selected: _favoritesOnly,
-                    onSelected: (_) => setState(() => _favoritesOnly = true),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  library.sourceName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    hintText: 'Search channels',
+                    prefixIcon: Icon(Icons.search),
                   ),
-                ],
-              ),
-              if (groups.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: DropdownButtonFormField<String>(
-                    key: ValueKey(_group),
-                    initialValue: _group,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Category',
-                      isDense: true,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: Text('All ${library.channels.length}'),
+                      selected: !_favoritesOnly,
+                      onSelected: (_) => setState(() => _favoritesOnly = false),
                     ),
-                    items: [
-                      const DropdownMenuItem<String>(
-                        value: null,
-                        child: Text('All categories'),
-                      ),
-                      ...groups.map(
-                        (group) => DropdownMenuItem(
-                          value: group,
-                          child: Text(group, overflow: TextOverflow.ellipsis),
-                        ),
-                      ),
-                    ],
-                    onChanged: (value) => setState(() => _group = value),
-                  ),
+                    ChoiceChip(
+                      label: const Text('Favourites'),
+                      selected: _favoritesOnly,
+                      onSelected: (_) => setState(() => _favoritesOnly = true),
+                    ),
+                  ],
                 ),
-            ],
+                if (groups.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: DropdownButtonFormField<String>(
+                      key: ValueKey(_group),
+                      initialValue: groups.contains(_group) ? _group : null,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Category',
+                        isDense: true,
+                      ),
+                      items: [
+                        const DropdownMenuItem<String>(
+                          value: null,
+                          child: Text('All categories'),
+                        ),
+                        ...groups.map(
+                          (group) => DropdownMenuItem(
+                            value: group,
+                            child: Text(group, overflow: TextOverflow.ellipsis),
+                          ),
+                        ),
+                      ],
+                      onChanged: (value) => setState(() => _group = value),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
-        Expanded(
-          child: library.channels.isEmpty
-              ? _emptyLibrary()
-              : visible.isEmpty
-              ? const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text(
-                      'No matching channels. Try another filter.',
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                )
-              : ListView.builder(
-                  itemCount: visible.length,
-                  itemBuilder: (context, index) {
-                    final channel = visible[index];
-                    final active = _selected?.url == channel.url;
-                    return ListTile(
-                      selected: active,
-                      selectedTileColor: const Color(0xFF1B332F),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 4,
-                      ),
-                      leading: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: SizedBox(
-                          width: 44,
-                          height: 44,
-                          child: channel.logo == null
-                              ? _channelIcon()
-                              : Image.network(
-                                  channel.logo!,
-                                  fit: BoxFit.contain,
-                                  errorBuilder: (_, _, _) => _channelIcon(),
-                                ),
-                        ),
-                      ),
-                      title: Text(
-                        channel.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        channel.group,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: IconButton(
-                        tooltip: library.favorites.contains(channel.url)
-                            ? 'Remove favourite'
-                            : 'Add favourite',
-                        onPressed: () =>
-                            _persist(library.toggleFavorite(channel)),
-                        icon: Icon(
-                          library.favorites.contains(channel.url)
-                              ? Icons.star_rounded
-                              : Icons.star_outline_rounded,
-                          color: library.favorites.contains(channel.url)
-                              ? const Color(0xFF8AE8BE)
-                              : Colors.white38,
-                        ),
-                      ),
-                      onTap: () => setState(() => _selected = channel),
-                    );
-                  },
+        if (library.channels.isEmpty)
+          SliverFillRemaining(hasScrollBody: false, child: _emptyLibrary())
+        else if (visible.isEmpty)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'No matching channels. Try another filter.',
+                  textAlign: TextAlign.center,
                 ),
-        ),
+              ),
+            ),
+          )
+        else
+          SliverList.builder(
+            itemCount: visible.length,
+            itemBuilder: (context, index) {
+              final channel = visible[index];
+              final active = _selected?.url == channel.url;
+              return ListTile(
+                selected: active,
+                selectedTileColor: const Color(0xFF1B332F),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 4,
+                ),
+                leading: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: channel.logo == null
+                        ? _channelIcon()
+                        : Image.network(
+                            channel.logo!,
+                            fit: BoxFit.contain,
+                            errorBuilder: (_, _, _) => _channelIcon(),
+                          ),
+                  ),
+                ),
+                title: Text(
+                  channel.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  channel.group,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: IconButton(
+                  tooltip: library.favorites.contains(channel.url)
+                      ? 'Remove favourite'
+                      : 'Add favourite',
+                  onPressed: () => _persist(library.toggleFavorite(channel)),
+                  icon: Icon(
+                    library.favorites.contains(channel.url)
+                        ? Icons.star_rounded
+                        : Icons.star_outline_rounded,
+                    color: library.favorites.contains(channel.url)
+                        ? const Color(0xFF8AE8BE)
+                        : Colors.white38,
+                  ),
+                ),
+                onTap: () => setState(() => _selected = channel),
+              );
+            },
+          ),
       ],
     );
   }

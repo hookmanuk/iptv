@@ -15,13 +15,39 @@ void main() {
     tester,
   ) async {
     final store = await library();
-    for (final size in [const Size(360, 640), const Size(1280, 800)]) {
+    for (final size in [
+      const Size(360, 640),
+      const Size(640, 360),
+      const Size(1280, 800),
+    ]) {
       await tester.binding.setSurfaceSize(size);
       await tester.pumpWidget(TunerApp(library: store));
       expect(find.text('Add playlist URL'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('populated library fits a short landscape window', (
+    tester,
+  ) async {
+    final store = await library();
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+    ], 'Playlist');
+    await tester.binding.setSurfaceSize(const Size(640, 360));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(TunerApp(library: store));
+    expect(tester.takeException(), isNull);
+    await tester.scrollUntilVisible(
+      find.widgetWithText(ListTile, 'News'),
+      100,
+      scrollable: find.byWidgetPredicate(
+        (widget) =>
+            widget is Scrollable && widget.axisDirection == AxisDirection.down,
+      ),
+    );
+    expect(find.widgetWithText(ListTile, 'News'), findsOneWidget);
   });
 
   testWidgets('search and favourites filter channels', (tester) async {
