@@ -120,10 +120,6 @@ class _AndroidPlaybackState extends State<Playback> {
   @override
   void initState() {
     super.initState();
-    NativeVideoPlayerConfig.global = const NativeVideoPlayerConfig(
-      lightweightInlineViews: true,
-      loadTimeout: Duration(seconds: 30),
-    );
     _player = NativeVideoPlayerController(
       id: _nextNativePlayerId++,
       autoPlay: true,
