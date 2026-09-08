@@ -231,6 +231,9 @@ void main() {
                 'season': 1,
                 'episode_num': 1,
                 'container_extension': 'mkv',
+                'info': {
+                  'video': {'codec_name': 'h264', 'avg_frame_rate': '50/1'},
+                },
               },
               {'id': 'bad', 'title': 'Rejected'},
             ],
@@ -262,6 +265,57 @@ void main() {
       'p/a?ss &word',
       '10.mkv',
     ]);
+    // The provider has already probed each episode, so the display can be
+    // matched without opening the stream a second time to read its header.
+    expect(episodes.first.frameRate, 50);
+    expect(episodes.last.frameRate, isNull);
+  });
+
+  test('a film reports its frame rate from the provider', () async {
+    final requested = <String?>[];
+    final api = XtreamApi(
+      MockClient((request) async {
+        requested.add(request.url.queryParameters['action']);
+        return json({
+          'info': {
+            'video': {'avg_frame_rate': '25000/1001'},
+          },
+        });
+      }),
+    );
+    const account = XtreamAccount(
+      server: 'https://example.com/',
+      username: 'user',
+      password: 'pass',
+    );
+    const film = Channel(
+      name: 'A Film',
+      url: 'https://example.com/movie/7.mkv',
+      kind: MediaKind.movie,
+      streamId: '7',
+    );
+
+    expect(await api.videoFrameRate(account, film), closeTo(24.975, 0.001));
+    expect(requested, ['get_vod_info']);
+    // Nothing to ask about without a provider id.
+    expect(
+      await api.videoFrameRate(
+        account,
+        const Channel(name: 'M3U', url: 'https://example.com/x.ts'),
+      ),
+      isNull,
+    );
+    expect(requested, ['get_vod_info']);
+  });
+
+  test('an unusable provider frame rate is ignored', () {
+    double? rate(Object? video) => providerFrameRate({'video': video});
+    expect(rate({'avg_frame_rate': '0/0'}), isNull);
+    expect(rate({'avg_frame_rate': '', 'r_frame_rate': '50'}), 50);
+    expect(rate({'avg_frame_rate': '23.976'}), closeTo(23.976, 0.001));
+    expect(rate({'avg_frame_rate': '999'}), isNull);
+    expect(rate(null), isNull);
+    expect(providerFrameRate(null), isNull);
   });
 
   test('a series with no usable episodes reports a clear error', () async {

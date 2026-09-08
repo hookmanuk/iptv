@@ -75,6 +75,8 @@ class Playback extends StatefulWidget {
     this.retryToken = 0,
     this.onErrorChanged,
     this.controller,
+    this.frameRateHint,
+    this.frameRateFallback,
   });
   final Channel channel;
 
@@ -92,6 +94,18 @@ class Playback extends StatefulWidget {
 
   /// Where to pick up a part-watched film or episode.
   final Duration? startAt;
+
+  /// Asks what the stream runs at without touching the stream itself — the
+  /// provider's catalogue knows for films and episodes, and an HLS playlist
+  /// declares it in plain text. Tried before reading the stream's own header,
+  /// which needs a second connection the provider may refuse while the same
+  /// account is watching.
+  final Future<double?> Function()? frameRateHint;
+
+  /// What to assume when nothing could be read. A live channel that says
+  /// nothing is still far more likely to be 50fps than 60 wherever broadcast
+  /// television runs at 25 or 50.
+  final double? Function()? frameRateFallback;
 
   /// Reports playback position periodically and once more on the way out, so
   /// the library knows how far through the viewer got.
@@ -128,8 +142,11 @@ class _AndroidPlaybackState extends State<Playback> {
   DateTime _lastReport = DateTime.fromMillisecondsSinceEpoch(0);
   int _openGeneration = 0;
 
-  static String? _probedUrl;
-  static double? _probedFps;
+  /// What reading the stream produced, kept so a retry does not read it
+  /// again. Only what was actually read is cached; an assumption is cheap and
+  /// is made afresh, so changing the setting takes effect at once.
+  static String? _readUrl;
+  static double? _readFps;
 
   @override
   void initState() {
@@ -252,30 +269,35 @@ class _AndroidPlaybackState extends State<Playback> {
   /// it cannot read simply leaves the display alone.
   Future<void> _matchDisplayFrameRate() async {
     final channel = widget.channel;
-    final fps = await _frameRateOf(channel);
+    final (:fps, :assumed) = await _frameRateOf(channel);
     // The viewer may have moved on to something else while it was read.
     if (fps == null || !mounted || widget.channel.url != channel.url) return;
     final matched = await SystemChannel.matchFrameRate(fps);
     if (!mounted || widget.channel.url != channel.url) return;
     final refreshRate = SystemChannel.preferredRefreshRate(fps);
+    // The rate is shown even when the display could not be moved to it, so a
+    // stream whose rate could not be read at all is telling by its absence.
+    // A rate that was assumed rather than read says so with a ≈.
+    final shown = '${assumed ? '≈' : ''}${_rate(fps)}fps';
     widget.controller?.reportDisplayMatch(
       matched && refreshRate != null
-          ? '${_rate(fps)}fps · ${_rate(refreshRate)}Hz'
-          : null,
+          ? '$shown · ${_rate(refreshRate)}Hz'
+          : shown,
     );
   }
 
-  /// Reading the rate opens a second connection to the provider, so the answer
-  /// for a stream is kept: a retry must not ask for it again.
-  static Future<double?> _frameRateOf(Channel channel) async {
-    if (_probedUrl == channel.url) return _probedFps;
-    final fps = await SystemChannel.streamFrameRate(
-      channel.url,
-      channel.headers,
-    );
-    _probedUrl = channel.url;
-    _probedFps = fps;
-    return fps;
+  /// The catalogue and the playlist first, then the stream's own header, and
+  /// only then an assumption.
+  Future<({double? fps, bool assumed})> _frameRateOf(Channel channel) async {
+    if (_readUrl != channel.url) {
+      _readUrl = channel.url;
+      _readFps =
+          await widget.frameRateHint?.call() ??
+          await SystemChannel.streamFrameRate(channel.url, channel.headers);
+    }
+    final read = _readFps;
+    if (read != null) return (fps: read, assumed: false);
+    return (fps: widget.frameRateFallback?.call(), assumed: true);
   }
 
   /// 50 rather than 50.0, but 23.976 kept as it is.
@@ -559,7 +581,7 @@ class _PlaybackState extends State<Playback> {
         matched && refreshRate != null
             ? '${_AndroidPlaybackState._rate(fps)}fps · '
                   '${_AndroidPlaybackState._rate(refreshRate)}Hz'
-            : null,
+            : '${_AndroidPlaybackState._rate(fps)}fps',
       );
     } catch (_) {}
   }

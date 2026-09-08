@@ -61,7 +61,7 @@ Films and series can be favourited alongside channels, and a small badge marks w
 
 ### TMDB trending
 
-When TMDB access is configured, the Movies and Series category menu includes **Trending this week**. It follows TMDB's weekly ranking but only shows matching titles already available from the IPTV provider, so every result remains playable.
+When TMDB access is configured, the Movies and Series category menu includes **Trending this week**. It gathers TMDB's top hundred of the week — five pages of twenty for each of movies and series — and orders them by release or first air date, newest first. Only titles already available from the IPTV provider are listed, so every result remains playable. A title TMDB gives no date sorts last rather than being dropped.
 
 Put a TMDB API Read Access Token in the ignored local file `assets/config/tmdb.env`; it is read automatically when the app starts:
 
@@ -69,7 +69,7 @@ Put a TMDB API Read Access Token in the ignored local file `assets/config/tmdb.e
 TMDB_READ_ACCESS_TOKEN=your-token-here
 ```
 
-The file is bundled into release builds but excluded from source control. `TMDB_API_KEY=your-key-here` is also supported when no read access token is supplied. Do not commit either value. A credential bundled into the app can ultimately be extracted, which is appropriate for this personal client but does not make a distributed client-side credential secret. Trending results are fetched once per media type during an app session. Matching ignores case, punctuation, ampersands, and a trailing release year.
+The file is bundled into release builds but excluded from source control. `TMDB_API_KEY=your-key-here` is also supported when no read access token is supplied. Do not commit either value. A credential bundled into the app can ultimately be extracted, which is appropriate for this personal client but does not make a distributed client-side credential secret. Trending results are fetched once per media type during an app session, then kept. Matching ignores case, punctuation, ampersands, and a trailing release year.
 
 Build-time `--dart-define` values remain an optional fallback for CI. `release/publish.ps1` reads them from the `TMDB_READ_ACCESS_TOKEN` or `TMDB_API_KEY` environment variable, or accepts `-TmdbReadAccessToken` and `-TmdbApiKey` parameters. Values in `assets/config/tmdb.env` take precedence.
 
@@ -115,9 +115,17 @@ A 50fps stream on a 60Hz display repeats frames unevenly, which shows as judder 
 
 When playback starts, the stream's frame rate is read and mapped onto one of two television refresh-rate families: 25/50fps uses 50Hz, while 23.976/24, 29.97/30 and 59.94/60fps use 60Hz. Film playback therefore never switches the display to 24Hz. **Only the refresh rate changes; the resolution never does.** Other source rates leave the display alone. Closing the player hands the choice back to the system.
 
-Where the rate comes from depends on the player. Windows reads it from media_kit (`container-fps`). Media3 reports none to Dart, so on Android the host reads it from the stream itself, on a background thread once playback is under way: the video track's declared rate via `MediaExtractor` — which is what a live transport stream carries — falling back to frame count over running time for a recording that declares none. A stream it cannot read leaves the display alone. The answer is kept for the stream being watched, so a retry does not open a second connection to the provider to ask again.
+Where the rate comes from depends on what can answer, cheapest first:
 
-When the display is actually switched, the control bar says so beside the title — `50fps · 50Hz` — so the match can be seen to have happened rather than taken on trust. Nothing is shown when the rate could not be read or the display had no matching mode.
+1. **The provider's catalogue.** Xtream panels ffprobe what they host, so an episode carries its rate from the series listing at no cost at all, and a film is worth one `get_vod_info` request. This is metadata, not video: it opens no second connection to the stream.
+2. **The HLS playlist**, when the stream is one. A master playlist may declare `FRAME-RATE` for each variant; the highest is taken, since that is the variant a fast connection settles on. A few kilobytes of text, no video.
+3. **media_kit**, on Windows, which reads `container-fps` from the stream it already has open.
+4. **The stream's own header**, on Android, where Media3 reports no rate to Dart. The host reads it on a background thread once playback is under way: the video track's declared rate via `MediaExtractor`, falling back to frame count over running time for a recording that declares none. It gives up after twelve seconds so the assumption below is not held up.
+5. **An assumption**, for live channels only: 50fps. Broadcast television here is 25 or 50, and a transport stream often carries no rate at all — MPEG-TS has no container-level frame rate, it lives in the H.264 SPS's VUI timing information, which encoders may omit. Reading it also needs a **second connection to the provider**, which an account limited to one stream refuses while that stream is playing. **Assume 50Hz for live channels** in Settings turns this off; it is on by default. Films and episodes are never assumed at, since their rates genuinely vary.
+
+Only what was actually read is remembered, so a retry never reads twice while a changed setting takes effect at once.
+
+The control bar says what happened, beside the title: `50fps · 50Hz` when the display was moved to match, `50fps` when the rate was known but the display had no mode for it, `≈50fps · 50Hz` when the rate was assumed rather than read, and nothing at all when the rate could not be worked out.
 
 This needs Android 6 or newer, and a display that reports more than one mode. Where either is missing, nothing happens and playback is unaffected. On Fire TV, leave the system's **Display > Match original frame rate** setting on.
 

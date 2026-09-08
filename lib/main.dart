@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'channel.dart';
 import 'channel_tile.dart';
 import 'favorite_tile.dart';
+import 'hls_playlist.dart';
 import 'library.dart';
 import 'media_info_dialog.dart';
 import 'playback.dart';
@@ -48,6 +49,8 @@ class PlaybackRequest {
     required this.retryToken,
     required this.onErrorChanged,
     required this.controller,
+    required this.frameRateHint,
+    required this.frameRateFallback,
   });
 
   final Channel channel;
@@ -58,6 +61,11 @@ class PlaybackRequest {
   final int retryToken;
   final ValueChanged<bool> onErrorChanged;
   final PlaybackController controller;
+
+  /// What the catalogue or playlist says the stream runs at, for matching the
+  /// display, and what to assume if nothing can say.
+  final Future<double?> Function() frameRateHint;
+  final double? Function() frameRateFallback;
 }
 
 /// Builds the video surface. Replaceable so the screen around the player can
@@ -512,6 +520,40 @@ class _HomeScreenState extends State<HomeScreen> {
       isEpisode: _episodeIndexOf(channel) >= 0,
     ),
   );
+
+  /// What can be learned about the stream's frame rate without opening the
+  /// stream itself: an episode carries it from the series listing, a film is
+  /// worth one metadata request, and an HLS playlist declares it outright.
+  Future<double?> _frameRateOf(Channel channel) async {
+    final known = channel.frameRate;
+    if (known != null) return known;
+    final account = widget.library.account;
+    final client = http.Client();
+    try {
+      if (account != null &&
+          channel.streamId != null &&
+          channel.metadata['episode'] != 'true') {
+        final reported = await XtreamApi(client).videoFrameRate(
+          account,
+          channel,
+        );
+        if (reported != null) return reported;
+      }
+      return await fetchHlsFrameRate(client, channel.url, channel.headers);
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
+  /// A live channel that will not say what it runs at is taken to be 50fps,
+  /// which broadcast television here all but always is. Films and episodes are
+  /// left alone: their rates vary, and the catalogue usually knows them.
+  double? _assumedFrameRate(Channel channel) =>
+      channel.kind == MediaKind.live && widget.library.assumeLive50Hz
+      ? 50
+      : null;
 
   Future<MediaInfo> _loadMediaInfo(
     XtreamAccount account,
@@ -1964,6 +2006,8 @@ class _HomeScreenState extends State<HomeScreen> {
               retryToken: _retryToken,
               onErrorChanged: _onPlayerError,
               controller: _playbackController,
+              frameRateHint: () => _frameRateOf(channel),
+              frameRateFallback: () => _assumedFrameRate(channel),
             );
             final build = widget.playbackBuilder;
             return build != null
@@ -1975,6 +2019,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     retryToken: request.retryToken,
                     onErrorChanged: request.onErrorChanged,
                     controller: request.controller,
+                    frameRateHint: request.frameRateHint,
+                    frameRateFallback: request.frameRateFallback,
                   );
           },
         ),

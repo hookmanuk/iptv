@@ -176,6 +176,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {});
   }
 
+  void _setAssumeLive50Hz(bool value) {
+    unawaited(widget.library.setAssumeLive50Hz(value).catchError((Object _) {}));
+    setState(() {});
+  }
+
   void _cancel() {
     if (_stage != _Stage.downloading) return;
     setState(() => _cancelRequested = true);
@@ -283,6 +288,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final busy = _stage == _Stage.downloading || _stage == _Stage.installing;
     final canUpdate = SystemChannel.isSupported();
     return AlertDialog(
+      // Two switches and an update panel outgrow a television's dialog, so it
+      // scrolls rather than overflowing.
+      scrollable: true,
       title: const Text('Settings'),
       content: SizedBox(
         width: 460,
@@ -296,6 +304,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _version.isEmpty ? 'Reading version...' : 'Version $_version',
               key: const Key('app-version'),
               style: const TextStyle(color: Colors.white70),
+            ),
+            SwitchListTile(
+              key: const Key('assume-live-50hz'),
+              contentPadding: EdgeInsets.zero,
+              value: widget.library.assumeLive50Hz,
+              onChanged: _setAssumeLive50Hz,
+              title: const Text('Assume 50Hz for live channels'),
+              subtitle: const Text(
+                'Broadcast television is 25 or 50fps, and a live stream often '
+                'carries no rate to read.',
+                style: TextStyle(height: 1.4),
+              ),
             ),
             const Divider(height: 24),
             SwitchListTile(

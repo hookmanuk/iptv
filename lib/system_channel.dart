@@ -39,10 +39,14 @@ class SystemChannel {
   ) async {
     if (!isSupported()) return null;
     try {
-      final fps = await channel.invokeMethod<double>('streamFrameRate', {
-        'url': url,
-        'headers': headers,
-      });
+      final fps = await channel
+          .invokeMethod<double>('streamFrameRate', {
+            'url': url,
+            'headers': headers,
+          })
+          // A provider that refuses a second connection can leave the read
+          // hanging, and something is waiting on the answer to fall back on.
+          .timeout(const Duration(seconds: 12), onTimeout: () => null);
       // A stream that reports nothing believable leaves the display alone.
       if (fps == null || fps <= 1 || fps > 480) return null;
       return fps;

@@ -25,7 +25,8 @@ TMDB_API_KEY=api-key
       final client = MockClient((request) async {
         expect(
           request.url.toString(),
-          'https://api.themoviedb.org/3/trending/movie/week?language=en-US',
+          'https://api.themoviedb.org/3/trending/movie/week'
+              '?language=en-US&page=1',
         );
         expect(request.headers['Authorization'], 'Bearer read-token');
         return http.Response(
@@ -49,6 +50,77 @@ TMDB_API_KEY=api-key
       expect(items.single.titles, {'the film', 'le film'});
     },
   );
+
+  test('gathers a hundred titles, newest first', () async {
+    // Five full pages of twenty, dated a day apart, so page one holds the
+    // newest titles and page five the oldest.
+    final pages = <int>[];
+    String dayBefore(int days) => DateTime(2026, 1, 1)
+        .subtract(Duration(days: days))
+        .toIso8601String()
+        .substring(0, 10);
+    final client = MockClient((request) async {
+      final page = int.parse(request.url.queryParameters['page']!);
+      pages.add(page);
+      return http.Response(
+        jsonEncode({
+          'page': page,
+          'total_pages': 8,
+          'results': [
+            for (var i = 0; i < 20; i++)
+              {
+                'name': 'Show ${(page - 1) * 20 + i}',
+                'first_air_date': dayBefore((page - 1) * 20 + i),
+              },
+          ],
+        }),
+        200,
+      );
+    });
+
+    final items = await TmdbApi(
+      client,
+      readAccessToken: 'read-token',
+    ).trending(MediaKind.series);
+
+    // Five pages of twenty, and no more once a hundred are in hand.
+    expect(pages, [1, 2, 3, 4, 5]);
+    expect(items, hasLength(100));
+    expect(items.first.titles, {'show 0'});
+    expect(items.last.titles, {'show 99'});
+    for (var i = 1; i < items.length; i++) {
+      expect(
+        items[i].firstAired!.isBefore(items[i - 1].firstAired!),
+        isTrue,
+        reason: 'item $i is not older than the one before it',
+      );
+    }
+  });
+
+  test('an undated title is kept, but after every dated one', () async {
+    final client = MockClient(
+      (_) async => http.Response(
+        jsonEncode({
+          'results': [
+            {'title': 'No date'},
+            {'title': 'Older', 'release_date': '2020-05-01'},
+            {'title': 'Newer', 'release_date': '2026-05-01'},
+          ],
+        }),
+        200,
+      ),
+    );
+
+    final items = await TmdbApi(
+      client,
+      readAccessToken: 'read-token',
+    ).trending(MediaKind.movie);
+
+    expect(
+      [for (final item in items) item.titles.single],
+      ['newer', 'older', 'no date'],
+    );
+  });
 
   test('uses an API key when no read token is configured', () async {
     final client = MockClient((request) async {

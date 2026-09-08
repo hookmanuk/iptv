@@ -146,6 +146,27 @@ class MediaInfo {
   }
 }
 
+/// Reads the frame rate out of a provider's own ffprobe data, which panels
+/// give as `50`, `50.00` or `50/1`. Returns null for the `0/0` that ffprobe
+/// writes when it could not work one out.
+double? providerFrameRate(Object? info) {
+  if (info is! Map) return null;
+  final video = info['video'];
+  if (video is! Map) return null;
+  for (final key in const ['avg_frame_rate', 'r_frame_rate', 'frame_rate']) {
+    final raw = video[key]?.toString().trim();
+    if (raw == null || raw.isEmpty) continue;
+    final parts = raw.split('/');
+    final value = parts.length == 2
+        ? (double.tryParse(parts.first) ?? 0) / (double.tryParse(parts.last) ?? 0)
+        : double.tryParse(raw);
+    if (value != null && value.isFinite && value > 1 && value <= 480) {
+      return value;
+    }
+  }
+  return null;
+}
+
 /// Accept a server root or an API URL, without retaining pasted query secrets.
 Uri xtreamServerUri(String value) {
   final uri = networkUri(value);
@@ -380,6 +401,23 @@ class XtreamApi {
     }
   }
 
+  /// What the provider says a film runs at, or null when it does not say.
+  /// This is a metadata request: unlike reading the stream's own header, it
+  /// does not open a second connection to the provider.
+  Future<double?> videoFrameRate(XtreamAccount account, Channel channel) async {
+    final id = channel.streamId;
+    if (id == null || !_idPattern.hasMatch(id)) return null;
+    try {
+      final data = await _get(
+        _apiUri(account, 'get_vod_info', {'vod_id': id}),
+      );
+      return providerFrameRate(data is Map ? data['info'] : null);
+    } catch (_) {
+      // A panel that answers nothing useful leaves the display alone.
+      return null;
+    }
+  }
+
   Future<Map<dynamic, dynamic>> _authenticate(XtreamAccount account) async {
     final response = await _get(_apiUri(account));
     final info = response is Map ? response['user_info'] : null;
@@ -540,6 +578,7 @@ class XtreamApi {
     final title = item['title']?.toString().trim() ?? '';
     final info = item['info'];
     final episodeInfo = MediaInfo.fromJson(info, base: account.base);
+    final frameRate = providerFrameRate(info);
     return _Episode(
       season: season,
       number: number,
@@ -556,6 +595,9 @@ class XtreamApi {
         streamId: id,
         metadata: {
           'episode': 'true',
+          // The provider has already probed the file, so the display can be
+          // matched to it without opening the stream a second time.
+          if (frameRate != null) 'fps': '$frameRate',
           if (episodeInfo.plot != null) 'plot': episodeInfo.plot!,
           if (episodeInfo.genre != null) 'genre': episodeInfo.genre!,
           if (episodeInfo.cast != null) 'cast': episodeInfo.cast!,

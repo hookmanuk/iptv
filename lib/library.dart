@@ -46,6 +46,7 @@ class Library extends ChangeNotifier {
   Library(this.preferences) {
     try {
       browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
+      assumeLive50Hz = preferences.getBool(_assumeLive50HzKey) ?? true;
       final saved = preferences.getString('library.v1');
       if (saved != null) {
         final json = jsonDecode(saved) as Map<String, dynamic>;
@@ -103,6 +104,7 @@ class Library extends ChangeNotifier {
   /// tens of thousands of channels on every nudge of an arrow key.
   static const _favoritesKey = 'favorites.v1';
   static const _browserOnStartKey = 'settings.browserOnStart';
+  static const _assumeLive50HzKey = 'settings.assumeLive50Hz';
 
   final SharedPreferences preferences;
   List<Channel> channels = [];
@@ -126,6 +128,11 @@ class Library extends ChangeNotifier {
   /// Whether the channel browser opens with the app. On by default: choosing
   /// something to watch is what most sessions start with.
   bool browserOnStart = true;
+
+  /// Whether a live channel whose frame rate cannot be read is taken to be
+  /// 50fps. On by default: broadcast television here is 25 or 50, and a
+  /// transport stream often carries no rate to read.
+  bool assumeLive50Hz = true;
   String? loadError;
   Future<void> _pending = Future.value();
 
@@ -285,6 +292,15 @@ class Library extends ChangeNotifier {
     browserOnStart = value;
     notifyListeners();
     if (!await preferences.setBool(_browserOnStartKey, value)) {
+      throw StateError('Could not save your settings.');
+    }
+  }
+
+  Future<void> setAssumeLive50Hz(bool value) async {
+    if (assumeLive50Hz == value) return;
+    assumeLive50Hz = value;
+    notifyListeners();
+    if (!await preferences.setBool(_assumeLive50HzKey, value)) {
       throw StateError('Could not save your settings.');
     }
   }

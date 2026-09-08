@@ -50,9 +50,13 @@ class TmdbException implements Exception {
 
 /// A ranked TMDB result and all the names by which it can be found locally.
 class TmdbTrendingItem {
-  const TmdbTrendingItem(this.titles);
+  const TmdbTrendingItem(this.titles, {this.firstAired});
 
   final Set<String> titles;
+
+  /// A film's release date or a show's first air date, which is what the
+  /// trending list is ordered by. Null when TMDB supplies none.
+  final DateTime? firstAired;
 }
 
 typedef TrendingLoader =
@@ -76,8 +80,15 @@ class TmdbApi {
   static bool get configured =>
       tmdbReadAccessToken.isNotEmpty || tmdbApiKey.isNotEmpty;
 
-  /// Gets this week's ranked movies or TV shows. Live channels have no TMDB
-  /// equivalent and are deliberately rejected.
+  /// How many trending titles to gather, and how many TMDB returns per page.
+  static const trendingLimit = 100;
+  static const _pageSize = 20;
+
+  /// A page cap, so a provider that keeps answering cannot be walked forever.
+  static const _maxPages = 10;
+
+  /// Gets this week's ranked movies or TV shows, newest first. Live channels
+  /// have no TMDB equivalent and are deliberately rejected.
   Future<List<TmdbTrendingItem>> trending(MediaKind kind) async {
     if (kind == MediaKind.live) {
       throw const TmdbException(
@@ -88,8 +99,41 @@ class TmdbApi {
       throw const TmdbException('TMDB access has not been configured.');
     }
     final media = kind == MediaKind.movie ? 'movie' : 'tv';
+    // TMDB answers a page at a time, so a hundred titles is five requests.
+    final gathered = <TmdbTrendingItem>[];
+    for (
+      var page = 1;
+      page <= _maxPages && gathered.length < trendingLimit;
+      page++
+    ) {
+      final result = await _page(media, page, kind);
+      gathered.addAll(result.items);
+      if (page >= result.totalPages) break;
+    }
+    // Newest first. TMDB's own ranking breaks ties and carries the titles it
+    // gives no date at all, which go last rather than being dropped.
+    final ranked = gathered.indexed.toList()
+      ..sort((a, b) {
+        final left = a.$2.firstAired;
+        final right = b.$2.firstAired;
+        if (left == null || right == null) {
+          if (left != right) return left == null ? 1 : -1;
+          return a.$1.compareTo(b.$1);
+        }
+        final byDate = right.compareTo(left);
+        return byDate != 0 ? byDate : a.$1.compareTo(b.$1);
+      });
+    return [for (final (_, item) in ranked.take(trendingLimit)) item];
+  }
+
+  Future<({List<TmdbTrendingItem> items, int totalPages})> _page(
+    String media,
+    int page,
+    MediaKind kind,
+  ) async {
     final uri = Uri.https('api.themoviedb.org', '/3/trending/$media/week', {
       'language': 'en-US',
+      'page': '$page',
       if (readAccessToken.isEmpty) 'api_key': apiKey,
     });
     try {
@@ -98,7 +142,7 @@ class TmdbApi {
       if (readAccessToken.isNotEmpty) {
         request.headers['Authorization'] = 'Bearer $readAccessToken';
       }
-      final response = await client.send(request);
+      final response = await client.send(request).timeout(timeout);
       if (response.statusCode == 401 || response.statusCode == 403) {
         throw const TmdbException(
           'TMDB denied access. Check its API credentials.',
@@ -121,10 +165,18 @@ class TmdbApi {
       final decoded = jsonDecode(utf8.decode(bytes));
       final results = decoded is Map ? decoded['results'] : null;
       if (results is! List) throw const FormatException();
-      return results
-          .map((result) => _item(result, kind))
-          .whereType<TmdbTrendingItem>()
-          .toList();
+      // A response that does not say how many pages there are is treated as
+      // the last one, so a single-page answer is asked for only once.
+      final totalPages = decoded is Map
+          ? (decoded['total_pages'] as num?)?.toInt() ?? page
+          : page;
+      return (
+        items: results
+            .map((result) => _item(result, kind))
+            .whereType<TmdbTrendingItem>()
+            .toList(),
+        totalPages: results.length < _pageSize ? page : totalPages,
+      );
     } on TmdbException {
       rethrow;
     } on TimeoutException {
@@ -140,7 +192,8 @@ class TmdbApi {
 
   TmdbTrendingItem? _item(Object? value, MediaKind kind) {
     if (value is! Map) return null;
-    final fields = kind == MediaKind.movie
+    final movie = kind == MediaKind.movie;
+    final fields = movie
         ? const ['title', 'original_title']
         : const ['name', 'original_name'];
     final titles = <String>{};
@@ -148,7 +201,15 @@ class TmdbApi {
       final normalized = normalizeMediaTitle(value[field]?.toString() ?? '');
       if (normalized.isNotEmpty) titles.add(normalized);
     }
-    return titles.isEmpty ? null : TmdbTrendingItem(titles);
+    if (titles.isEmpty) return null;
+    // A film's release date stands in for a show's first air date.
+    final dated = value[movie ? 'release_date' : 'first_air_date']?.toString();
+    return TmdbTrendingItem(
+      titles,
+      firstAired: dated == null || dated.isEmpty
+          ? null
+          : DateTime.tryParse(dated),
+    );
   }
 }
 

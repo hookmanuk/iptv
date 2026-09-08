@@ -46,6 +46,10 @@ class Channel {
 
   bool get playable => kind != MediaKind.series;
 
+  /// What the provider said this runs at, when the catalogue supplied it.
+  /// Used to match the display's refresh rate without reading the stream.
+  double? get frameRate => double.tryParse(metadata['fps'] ?? '');
+
   Map<String, dynamic> toJson() => {
     'name': name,
     'url': url,

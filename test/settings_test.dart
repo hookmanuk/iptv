@@ -66,6 +66,20 @@ void main() {
     expect(Library(store.preferences).browserOnStart, isFalse);
   });
 
+  testWidgets('the 50Hz assumption for live channels can be turned off', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    // On by default: a live stream often carries no frame rate to read.
+    expect(store.assumeLive50Hz, isTrue);
+    await openSettings(tester, IptvApp(library: store));
+
+    await tester.tap(find.byKey(const Key('assume-live-50hz')));
+    await tester.pumpAndSettle();
+    expect(store.assumeLive50Hz, isFalse);
+    expect(Library(store.preferences).assumeLive50Hz, isFalse);
+  });
+
   testWidgets('settings shows the version and installs an update', (
     tester,
   ) async {
