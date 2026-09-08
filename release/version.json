@@ -1,5 +1,5 @@
 {
-    "version": "0.4.3",
-    "build": 7,
-    "notes": "Adds TMDB weekly trending filters for movies and series."
+    "version": "0.4.7",
+    "build": 11,
+    "notes": "Uses software video decoding throughout and keeps films at 60Hz."
 }

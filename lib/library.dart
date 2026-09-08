@@ -101,6 +101,7 @@ class Library extends ChangeNotifier {
   /// Favourite channel URLs, in the order the home screen shows them.
   List<String> favorites = [];
   Set<String> _favoriteUrls = {};
+
   String sourceName = 'My library';
   String? loadError;
   Future<void> _pending = Future.value();

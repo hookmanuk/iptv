@@ -9,7 +9,6 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.roundToLong
 
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -18,7 +17,7 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "matchFrameRate" ->
-                        result.success(matchFrameRate(call.argument<Double>("fps")))
+                        result.success(preferRefreshRate(call.argument<Double>("refreshRate")))
                     "clearFrameRate" -> {
                         preferDisplayMode(0)
                         result.success(true)
@@ -33,16 +32,11 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Asks the display for a refresh rate that the stream's frame rate divides
-     * into cleanly, which is what Fire TV's "match original frame rate" relies
-     * on an app to do. Only the refresh rate is changed, never the resolution.
-     *
-     * A whole multiple is required — 50fps on 100Hz is fine, on 60Hz is not —
-     * so every frame is held for the same number of refreshes and judder does
-     * not reappear in a different form.
+     * Selects the requested 50Hz or 60Hz mode at the current resolution. Dart
+     * maps source frame rates onto those two families before calling us.
      */
-    private fun matchFrameRate(fps: Double?): Boolean {
-        if (fps == null || fps <= 1.0) return false
+    private fun preferRefreshRate(refreshRate: Double?): Boolean {
+        if (refreshRate == null) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
         val display: Display =
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display
@@ -57,15 +51,10 @@ class MainActivity : FlutterActivity() {
             ) {
                 continue
             }
-            val rate = mode.refreshRate.toDouble()
-            val multiple = (rate / fps).roundToLong().coerceAtLeast(1L)
-            val error = abs(rate - fps * multiple)
-            // Tolerance covers 23.976 and 29.97 against their 24 and 30 modes.
+            val error = abs(mode.refreshRate.toDouble() - refreshRate)
+            // A reported 59.94Hz mode is the television's 60Hz family.
             if (error > 0.15) continue
-            val better = error < bestError - 0.001 ||
-                (abs(error - bestError) <= 0.001 &&
-                    best != null && rate > best.refreshRate)
-            if (best == null || better) {
+            if (best == null || error < bestError) {
                 best = mode
                 bestError = error
             }

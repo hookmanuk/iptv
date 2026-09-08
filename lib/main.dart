@@ -1669,11 +1669,15 @@ class _HomeScreenState extends State<HomeScreen> {
           builder: (context) {
             // Progress is best-effort: a failed write must not interrupt
             // playback with a message.
-            void report(Duration position, Duration duration) => unawaited(
-              widget.library
-                  .recordProgress(channel.url, position, duration)
-                  .catchError((Object _) {}),
-            );
+            void report(Duration position, Duration duration) {
+              _resumeAt = position;
+              unawaited(
+                widget.library
+                    .recordProgress(channel.url, position, duration)
+                    .catchError((Object _) {}),
+              );
+            }
+
             final request = PlaybackRequest(
               channel: channel,
               startAt: _resumeAt,

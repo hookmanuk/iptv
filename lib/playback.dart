@@ -71,7 +71,12 @@ class _PlaybackState extends State<Playback> {
   void initState() {
     super.initState();
     _player = Player();
-    _controller = VideoController(_player);
+    _controller = VideoController(
+      _player,
+      // Decode on the CPU for consistent output across Android hardware and
+      // drivers. Rendering still uses the GPU-backed video surface.
+      configuration: const VideoControllerConfiguration(hwdec: 'no'),
+    );
     _subscriptions.addAll([
       _player.stream.error.listen((_) => _reportError()),
       _player.stream.position.listen((position) {

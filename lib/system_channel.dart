@@ -12,14 +12,15 @@ class SystemChannel {
   /// Overridable so tests can pretend to be on Android.
   static bool Function() isSupported = () => Platform.isAndroid;
 
-  /// Asks the display for a refresh rate the stream divides into cleanly —
-  /// 50Hz for 50fps, 24Hz for 23.976fps — which is what Fire TV's frame rate
-  /// matching needs an app to do. Returns whether a mode was found.
+  /// Maps the stream onto the 50Hz or 60Hz television family, then asks the
+  /// Android host for that exact refresh rate. Returns whether it was found.
   static Future<bool> matchFrameRate(double fps) async {
     if (!isSupported()) return false;
+    final refreshRate = preferredRefreshRate(fps);
+    if (refreshRate == null) return false;
     try {
       final matched = await channel.invokeMethod<bool>('matchFrameRate', {
-        'fps': fps,
+        'refreshRate': refreshRate,
       });
       return matched ?? false;
     } catch (_) {
@@ -27,6 +28,22 @@ class SystemChannel {
       // reporting: playback is unaffected.
       return false;
     }
+  }
+
+  /// Keeps playback in the television-friendly 50Hz or 60Hz families. Film
+  /// rates around 24fps deliberately use 60Hz instead of switching to 24Hz.
+  static double? preferredRefreshRate(double fps) {
+    bool near(double target) => (fps - target).abs() <= 0.2;
+    if (near(25) || near(50)) return 50;
+    if (near(23.976) ||
+        near(24) ||
+        near(29.97) ||
+        near(30) ||
+        near(59.94) ||
+        near(60)) {
+      return 60;
+    }
+    return null;
   }
 
   /// Hands the refresh rate back to the system when playback ends.

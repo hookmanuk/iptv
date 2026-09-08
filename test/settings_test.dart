@@ -153,7 +153,9 @@ void main() {
     SystemChannel.isSupported = () => false;
     await openSettings(tester, IptvApp(library: await makeLibrary()));
     expect(
-      tester.widget<TextButton>(find.byKey(const Key('update-button'))).onPressed,
+      tester
+          .widget<TextButton>(find.byKey(const Key('update-button')))
+          .onPressed,
       isNull,
     );
     expect(find.textContaining('replace the installed folder'), findsOneWidget);
@@ -243,10 +245,20 @@ void main() {
           .setMockMethodCallHandler(SystemChannel.channel, null);
     });
 
-    test('the stream frame rate is passed to the host', () async {
+    test('50fps selects 50Hz', () async {
       expect(await SystemChannel.matchFrameRate(50), isTrue);
       expect(calls.single.method, 'matchFrameRate');
-      expect(calls.single.arguments, {'fps': 50.0});
+      expect(calls.single.arguments, {'refreshRate': 50.0});
+    });
+
+    test('24fps stays in the 60Hz family', () async {
+      expect(await SystemChannel.matchFrameRate(23.976), isTrue);
+      expect(calls.single.arguments, {'refreshRate': 60.0});
+    });
+
+    test('unknown frame rates do not request a display mode', () async {
+      expect(await SystemChannel.matchFrameRate(18), isFalse);
+      expect(calls, isEmpty);
     });
 
     test('ending playback hands the refresh rate back', () async {

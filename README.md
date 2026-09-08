@@ -99,13 +99,15 @@ Each episode row shows a progress bar, and finished ones a tick. An episode's me
 
 Playback is always fullscreen, on every platform. The controls fade out after four seconds and come back on any key, tap or pointer movement; the first press after they fade only brings them back, so nothing is triggered by accident. Escape or Back closes the player.
 
+All video is decoded in software for consistent playback across devices and driver implementations. The decoded picture is still rendered through the GPU-backed video surface. This uses more CPU than hardware decoding, particularly for high-resolution video, but avoids hardware-codec corruption such as coloured blocks and frozen frames.
+
 A failed stream keeps its controls up rather than fading them away, and OK retries it from wherever focus happens to be — the Retry button on the overlay cannot be reached by a remote.
 
 ## Frame rate matching on Fire TV and Android TV
 
 A 50fps stream on a 60Hz display repeats frames unevenly, which shows as judder on panning shots. Fire TV's "match original frame rate" only works if the app asks for the change, so the app does.
 
-When playback starts, the stream's frame rate is read from the player (`container-fps`) and handed to the Android host, which picks a display mode whose refresh rate the frame rate divides into cleanly — 50Hz or 100Hz for 50fps, 24Hz for 23.976fps, 60Hz for 30fps. **Only the refresh rate changes; the resolution never does.** A rate that is not a whole multiple is rejected rather than accepted approximately, since an inexact match trades one kind of judder for another. Closing the player hands the choice back to the system.
+When playback starts, the stream's frame rate is read from the player (`container-fps`) and mapped onto one of two television refresh-rate families: 25/50fps uses 50Hz, while 23.976/24, 29.97/30 and 59.94/60fps use 60Hz. Film playback therefore never switches the display to 24Hz. **Only the refresh rate changes; the resolution never does.** Other source rates leave the display alone. Closing the player hands the choice back to the system.
 
 This needs Android 6 or newer, and a display that reports more than one mode. Where either is missing, nothing happens and playback is unaffected. On Fire TV, leave the system's **Display > Match original frame rate** setting on.
 
