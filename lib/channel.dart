@@ -21,6 +21,7 @@ class Channel {
     this.kind = MediaKind.live,
     this.seriesId,
     this.streamId,
+    this.metadata = const {},
   });
 
   final String name;
@@ -40,6 +41,9 @@ class Channel {
   /// up. Null for M3U channels and for libraries saved before this existed.
   final String? streamId;
 
+  /// Provider facts already supplied with a catalogue/episode response.
+  final Map<String, String> metadata;
+
   bool get playable => kind != MediaKind.series;
 
   Map<String, dynamic> toJson() => {
@@ -51,6 +55,7 @@ class Channel {
     'kind': kind.name,
     'seriesId': seriesId,
     'streamId': streamId,
+    'metadata': metadata,
   };
 
   factory Channel.fromJson(Map<String, dynamic> json) => Channel(
@@ -63,6 +68,7 @@ class Channel {
     kind: MediaKind.values.asNameMap()[json['kind']] ?? MediaKind.live,
     seriesId: json['seriesId'] as String?,
     streamId: json['streamId'] as String?,
+    metadata: Map<String, String>.from(json['metadata'] as Map? ?? {}),
   );
 }
 

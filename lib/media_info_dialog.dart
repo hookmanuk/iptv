@@ -14,6 +14,7 @@ class MediaInfoDialog extends StatefulWidget {
     required this.channel,
     required this.library,
     this.loader,
+    this.isEpisode = false,
   });
 
   final Channel channel;
@@ -21,6 +22,7 @@ class MediaInfoDialog extends StatefulWidget {
 
   /// Left null outside tests, where the real Xtream lookup is used.
   final InfoLoader? loader;
+  final bool isEpisode;
 
   @override
   State<MediaInfoDialog> createState() => _MediaInfoDialogState();
@@ -34,13 +36,18 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
   @override
   void initState() {
     super.initState();
+    _info = _localInfo(widget.channel);
     _load();
   }
 
   Future<void> _load() async {
     final account = widget.library.account;
     final load = widget.loader;
-    if (account == null || load == null) return;
+    if (account == null ||
+        load == null ||
+        (widget.isEpisode || widget.channel.metadata['episode'] == 'true')) {
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -59,7 +66,10 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
 
   String get _kindLabel => switch (widget.channel.kind) {
     MediaKind.live => 'Live channel',
-    MediaKind.movie => 'Film',
+    MediaKind.movie =>
+      widget.isEpisode || widget.channel.metadata['episode'] == 'true'
+          ? 'Episode'
+          : 'Film',
     MediaKind.series => 'Series',
   };
 
@@ -168,7 +178,9 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
                   padding: const EdgeInsets.only(top: 18),
                   child: Text(
                     _error!,
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ),
               if (!_loading && _error == null && (info?.isEmpty ?? false))
@@ -190,6 +202,166 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
           child: const Text('Close'),
         ),
       ],
+    );
+  }
+}
+
+MediaInfo? _localInfo(Channel channel) {
+  final data = channel.metadata;
+  if (data.isEmpty) return null;
+  return MediaInfo(
+    plot: data['plot'],
+    genre: data['genre'],
+    cast: data['cast'],
+    director: data['director'],
+    released: data['released'],
+    rating: data['rating'],
+    duration: data['duration'],
+    cover: data['cover'],
+  );
+}
+
+/// Persistent details shown beside the catalogue while a film, series or
+/// episode is highlighted.
+class MediaInfoPanel extends StatefulWidget {
+  const MediaInfoPanel({
+    super.key,
+    required this.channel,
+    required this.library,
+    this.loader,
+    this.isEpisode = false,
+  });
+
+  final Channel channel;
+  final Library library;
+  final InfoLoader? loader;
+  final bool isEpisode;
+
+  @override
+  State<MediaInfoPanel> createState() => _MediaInfoPanelState();
+}
+
+class _MediaInfoPanelState extends State<MediaInfoPanel> {
+  MediaInfo? _info;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _info = _localInfo(widget.channel);
+    final account = widget.library.account;
+    final loader = widget.loader;
+    if (account != null &&
+        loader != null &&
+        !widget.isEpisode &&
+        widget.channel.metadata['episode'] != 'true') {
+      _loading = true;
+      loader(account, widget.channel)
+          .catchError((Object _) => const MediaInfo())
+          .then((info) {
+            if (mounted) setState(() => _info = info);
+          })
+          .whenComplete(() {
+            if (mounted) setState(() => _loading = false);
+          });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final channel = widget.channel;
+    final info = _info;
+    final facts = [
+      if (info?.released != null) info!.released!,
+      if (info?.genre != null) info!.genre!,
+      if (info?.duration != null) info!.duration!,
+      if (info?.rating != null) '★ ${info!.rating!}',
+    ];
+    return ColoredBox(
+      color: const Color(0xFF0C1017),
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.isEpisode || channel.metadata['episode'] == 'true'
+                      ? 'EPISODE INFO'
+                      : channel.kind == MediaKind.series
+                      ? 'SERIES INFO'
+                      : 'MOVIE INFO',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    letterSpacing: 2,
+                    color: Colors.white54,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  channel.name,
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: SizedBox(
+                        width: 180,
+                        height: 260,
+                        child: ColoredBox(
+                          color: const Color(0xFF202A36),
+                          child: ChannelLogo(
+                            channel: info?.cover == null
+                                ? channel
+                                : Channel(
+                                    name: channel.name,
+                                    url: channel.url,
+                                    logo: info!.cover,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 24),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (facts.isNotEmpty)
+                            Text(
+                              facts.join('  •  '),
+                              style: const TextStyle(color: Colors.white70),
+                            ),
+                          if (info?.plot != null) ...[
+                            const SizedBox(height: 18),
+                            Text(
+                              info!.plot!,
+                              style: const TextStyle(
+                                height: 1.55,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ],
+                          if (_loading) ...[
+                            const SizedBox(height: 18),
+                            const LinearProgressIndicator(),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -383,7 +383,8 @@ class XtreamApi {
   Future<Map<dynamic, dynamic>> _authenticate(XtreamAccount account) async {
     final response = await _get(_apiUri(account));
     final info = response is Map ? response['user_info'] : null;
-    if (info is! Map || !const ['1', 'true'].contains(info['auth'].toString())) {
+    if (info is! Map ||
+        !const ['1', 'true'].contains(info['auth'].toString())) {
       throw const XtreamException(
         'Login failed. Check your server, username and password.',
       );
@@ -422,7 +423,9 @@ class XtreamApi {
 
   String? _logo(XtreamAccount account, dynamic value) {
     final icon = value?.toString().trim() ?? '';
-    return icon.isEmpty ? null : networkUri(icon, base: account.base)?.toString();
+    return icon.isEmpty
+        ? null
+        : networkUri(icon, base: account.base)?.toString();
   }
 
   List<Channel> _liveChannels(
@@ -536,6 +539,7 @@ class XtreamApi {
     final number = int.tryParse(item['episode_num']?.toString() ?? '') ?? 0;
     final title = item['title']?.toString().trim() ?? '';
     final info = item['info'];
+    final episodeInfo = MediaInfo.fromJson(info, base: account.base);
     return _Episode(
       season: season,
       number: number,
@@ -549,6 +553,18 @@ class XtreamApi {
         group: season == 0 ? 'Episodes' : 'Season $season',
         logo: _logo(account, info is Map ? info['movie_image'] : null),
         kind: MediaKind.movie,
+        streamId: id,
+        metadata: {
+          'episode': 'true',
+          if (episodeInfo.plot != null) 'plot': episodeInfo.plot!,
+          if (episodeInfo.genre != null) 'genre': episodeInfo.genre!,
+          if (episodeInfo.cast != null) 'cast': episodeInfo.cast!,
+          if (episodeInfo.director != null) 'director': episodeInfo.director!,
+          if (episodeInfo.released != null) 'released': episodeInfo.released!,
+          if (episodeInfo.rating != null) 'rating': episodeInfo.rating!,
+          if (episodeInfo.duration != null) 'duration': episodeInfo.duration!,
+          if (episodeInfo.cover != null) 'cover': episodeInfo.cover!,
+        },
       ),
     );
   }

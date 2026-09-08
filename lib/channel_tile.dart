@@ -14,8 +14,10 @@ class ChannelTile extends StatefulWidget {
     this.autofocus = false,
     this.focusNode,
     this.favoriteTooltip,
-    this.focusableFavorite = false,
     this.onMenu,
+    this.onHighlighted,
+    this.onHover,
+    this.onArrowUp,
     this.progress = 0,
     this.watched = false,
     this.badge,
@@ -36,14 +38,12 @@ class ChannelTile extends StatefulWidget {
   /// the whole series.
   final String? favoriteTooltip;
 
-  /// Lets a remote stop on the star. Used where opening the row does something
-  /// other than play — a series, whose row opens its episodes — so that
-  /// favouriting stays reachable without a pointer.
-  final bool focusableFavorite;
-
   /// Opens the row's menu: the remote's menu button, a long press, or a
   /// right-click.
   final VoidCallback? onMenu;
+  final ValueChanged<bool>? onHighlighted;
+  final ValueChanged<bool>? onHover;
+  final VoidCallback? onArrowUp;
 
   /// How far through this item the viewer got, 0 when unstarted.
   final double progress;
@@ -62,6 +62,7 @@ class _ChannelTileState extends State<ChannelTile> {
   void _onFocusChange(bool focused) {
     if (_focused == focused) return;
     setState(() => _focused = focused);
+    widget.onHighlighted?.call(focused);
     if (focused) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -77,9 +78,15 @@ class _ChannelTileState extends State<ChannelTile> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyUpEvent || widget.onMenu == null) {
+    if (event is KeyUpEvent) {
       return KeyEventResult.ignored;
     }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+        widget.onArrowUp != null) {
+      widget.onArrowUp!();
+      return KeyEventResult.handled;
+    }
+    if (widget.onMenu == null) return KeyEventResult.ignored;
     // The menu button on a TV remote, and the context-menu key on a keyboard.
     if (event.logicalKey == LogicalKeyboardKey.contextMenu ||
         event.logicalKey == LogicalKeyboardKey.gameButtonY) {
@@ -135,108 +142,117 @@ class _ChannelTileState extends State<ChannelTile> {
             color: Colors.transparent,
             borderRadius: BorderRadius.circular(11),
             clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              autofocus: widget.autofocus,
-              focusNode: widget.focusNode,
-              onFocusChange: _onFocusChange,
-              onTap: widget.onPlay,
-              onLongPress: widget.onMenu,
-              onSecondaryTap: widget.onMenu,
-              borderRadius: BorderRadius.circular(11),
-              child: ConstrainedBox(
-                key: ValueKey('channel-${widget.channel.url}'),
-                constraints: const BoxConstraints(minHeight: 74),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-                  child: Row(
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: SizedBox(
-                          width: 48,
-                          height: 48,
-                          child: widget.channel.logo == null
-                              ? const _ChannelIcon()
-                              : Image.network(
-                                  widget.channel.logo!,
-                                  fit: BoxFit.contain,
-                                  errorBuilder: (_, _, _) =>
-                                      const _ChannelIcon(),
-                                ),
+            child: CallbackShortcuts(
+              bindings: widget.onArrowUp == null
+                  ? const {}
+                  : {
+                      const SingleActivator(LogicalKeyboardKey.arrowUp):
+                          widget.onArrowUp!,
+                    },
+              child: InkWell(
+                autofocus: widget.autofocus,
+                focusNode: widget.focusNode,
+                onFocusChange: _onFocusChange,
+                onHover: widget.onHover,
+                onTap: widget.onPlay,
+                onLongPress: widget.onMenu,
+                onSecondaryTap: widget.onMenu,
+                borderRadius: BorderRadius.circular(11),
+                child: ConstrainedBox(
+                  key: ValueKey('channel-${widget.channel.url}'),
+                  constraints: const BoxConstraints(minHeight: 74),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: SizedBox(
+                            width: 48,
+                            height: 48,
+                            child: widget.channel.logo == null
+                                ? const _ChannelIcon()
+                                : Image.network(
+                                    widget.channel.logo!,
+                                    fit: BoxFit.contain,
+                                    errorBuilder: (_, _, _) =>
+                                        const _ChannelIcon(),
+                                  ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    widget.channel.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontWeight: _focused || widget.selected
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      widget.channel.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontWeight: _focused || widget.selected
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                if (widget.badge != null) ...[
-                                  const SizedBox(width: 8),
-                                  _Badge(label: widget.badge!),
+                                  if (widget.badge != null) ...[
+                                    const SizedBox(width: 8),
+                                    _Badge(label: widget.badge!),
+                                  ],
                                 ],
-                              ],
-                            ),
-                            const SizedBox(height: 3),
-                            Row(
-                              children: [
-                                if (widget.watched) ...[
-                                  Icon(
-                                    Icons.check_circle_rounded,
-                                    size: 14,
-                                    color: colors.primary,
-                                  ),
-                                  const SizedBox(width: 5),
-                                ],
-                                Flexible(
-                                  child: Text(
-                                    widget.channel.group,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white60,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            if (widget.progress > 0 && !widget.watched)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 6, right: 8),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(2),
-                                  child: LinearProgressIndicator(
-                                    value: widget.progress,
-                                    minHeight: 3,
-                                    backgroundColor: Colors.white24,
-                                  ),
-                                ),
                               ),
-                          ],
+                              const SizedBox(height: 3),
+                              Row(
+                                children: [
+                                  if (widget.watched) ...[
+                                    Icon(
+                                      Icons.check_circle_rounded,
+                                      size: 14,
+                                      color: colors.primary,
+                                    ),
+                                    const SizedBox(width: 5),
+                                  ],
+                                  Flexible(
+                                    child: Text(
+                                      widget.channel.group,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white60,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (widget.progress > 0 && !widget.watched)
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: 6,
+                                    right: 8,
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(2),
+                                    child: LinearProgressIndicator(
+                                      value: widget.progress,
+                                      minHeight: 3,
+                                      backgroundColor: Colors.white24,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                         ),
-                      ),
-                      // Touch users retain a direct favourite action. It is
-                      // normally excluded from traversal to keep one
-                      // predictable remote stop per row.
-                      if (widget.focusableFavorite)
-                        star
-                      else
+                        // Touch users retain a direct favourite shortcut, but a
+                        // remote gets one predictable stop per row and opens
+                        // these actions with long press/menu.
                         ExcludeFocus(child: star),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),

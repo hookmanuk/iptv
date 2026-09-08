@@ -69,7 +69,10 @@ void main() {
       Channel(name: 'News', url: 'https://example.com/news'),
       Channel(name: 'Sport', url: 'https://example.com/sport'),
     ], 'Playlist');
-    for (final url in ['https://example.com/news', 'https://example.com/sport']) {
+    for (final url in [
+      'https://example.com/news',
+      'https://example.com/sport',
+    ]) {
       await store.toggleFavorite(Channel(name: url, url: url));
     }
     await tester.pumpWidget(IptvApp(library: store));
@@ -283,5 +286,53 @@ void main() {
       ).hasPrimaryFocus;
     }
     expect(reachedTitleBar, isTrue);
+  });
+
+  testWidgets('Back on the home screen asks before exiting', (tester) async {
+    final store = await library();
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Exit IPTV?'), findsOneWidget);
+    expect(find.textContaining('Press Back again'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Exit IPTV?'), findsNothing);
+  });
+
+  testWidgets('Down from the top bar enters an open sidebar', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = await library();
+    const news = Channel(name: 'News', url: 'https://example.com/news');
+    await store.replace(const [news], 'Playlist');
+    await store.toggleFavorite(news);
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+
+    Focus.of(
+      tester.element(
+        find.descendant(
+          of: find.byKey(const Key('settings-button')),
+          matching: find.byType(Icon),
+        ),
+      ),
+    ).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+
+    expect(
+      Focus.of(
+        tester.element(
+          find.byKey(const ValueKey('channel-https://example.com/news')),
+        ),
+      ).hasPrimaryFocus,
+      isTrue,
+    );
   });
 }

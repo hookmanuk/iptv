@@ -5,6 +5,53 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'channel.dart';
 import 'system_channel.dart';
 
+/// Commands and observable state shared by the fullscreen controls and the
+/// native player. It also keeps injected test players independent of media_kit.
+class PlaybackController extends ChangeNotifier {
+  Future<void> Function()? _togglePlayback;
+  Future<void> Function(Duration delta)? _seekBy;
+  Future<void> Function()? _toggleSubtitles;
+
+  bool playing = true;
+  bool subtitlesEnabled = false;
+  bool hasSubtitles = false;
+
+  Future<void> playOrPause() => _togglePlayback?.call() ?? Future.value();
+  Future<void> seekBy(Duration delta) => _seekBy?.call(delta) ?? Future.value();
+  Future<void> toggleSubtitles() => _toggleSubtitles?.call() ?? Future.value();
+
+  void bind({
+    required Future<void> Function() togglePlayback,
+    required Future<void> Function(Duration delta) seekBy,
+    required Future<void> Function() toggleSubtitles,
+  }) {
+    _togglePlayback = togglePlayback;
+    _seekBy = seekBy;
+    _toggleSubtitles = toggleSubtitles;
+  }
+
+  void update({bool? isPlaying, bool? subtitlesOn, bool? subtitlesAvailable}) {
+    final nextPlaying = isPlaying ?? playing;
+    final nextSubtitles = subtitlesOn ?? subtitlesEnabled;
+    final nextAvailable = subtitlesAvailable ?? hasSubtitles;
+    if (nextPlaying == playing &&
+        nextSubtitles == subtitlesEnabled &&
+        nextAvailable == hasSubtitles) {
+      return;
+    }
+    playing = nextPlaying;
+    subtitlesEnabled = nextSubtitles;
+    hasSubtitles = nextAvailable;
+    notifyListeners();
+  }
+
+  void unbind() {
+    _togglePlayback = null;
+    _seekBy = null;
+    _toggleSubtitles = null;
+  }
+}
+
 class Playback extends StatefulWidget {
   const Playback({
     super.key,
@@ -14,6 +61,7 @@ class Playback extends StatefulWidget {
     this.onProgress,
     this.retryToken = 0,
     this.onErrorChanged,
+    this.controller,
   });
   final Channel channel;
 
@@ -23,6 +71,7 @@ class Playback extends StatefulWidget {
 
   /// Reports whether the failure overlay is showing.
   final ValueChanged<bool>? onErrorChanged;
+  final PlaybackController? controller;
 
   /// How long a stream may take to produce its first frame before a reported
   /// error is treated as a real failure. Overridable for tests.
@@ -66,18 +115,35 @@ class _PlaybackState extends State<Playback> {
   /// Held until the stream reports a duration, because seeking before the
   /// media has loaded is unreliable.
   Duration? _pendingSeek;
+  int _openGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     _player = Player();
-    _controller = VideoController(
-      _player,
-      // Decode on the CPU for consistent output across Android hardware and
-      // drivers. Rendering still uses the GPU-backed video surface.
-      configuration: const VideoControllerConfiguration(hwdec: 'no'),
+    // Keep media_kit's automatic hardware decoder selection. TV hardware
+    // needs it to sustain high-resolution and high-frame-rate streams.
+    _controller = VideoController(_player);
+    widget.controller?.bind(
+      togglePlayback: _player.playOrPause,
+      seekBy: _seekBy,
+      toggleSubtitles: _toggleSubtitles,
     );
     _subscriptions.addAll([
+      _player.stream.playing.listen(
+        (playing) => widget.controller?.update(isPlaying: playing),
+      ),
+      _player.stream.tracks.listen((tracks) {
+        final available = tracks.subtitle
+            .where((track) => track.id != 'auto' && track.id != 'no')
+            .toList();
+        widget.controller?.update(subtitlesAvailable: available.isNotEmpty);
+      }),
+      _player.stream.track.listen(
+        (track) => widget.controller?.update(
+          subtitlesOn: track.subtitle.id != 'no' && track.subtitle.id != 'auto',
+        ),
+      ),
       _player.stream.error.listen((_) => _reportError()),
       _player.stream.position.listen((position) {
         if (position > Duration.zero) _markStarted();
@@ -116,6 +182,14 @@ class _PlaybackState extends State<Playback> {
   @override
   void didUpdateWidget(covariant Playback oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.unbind();
+      widget.controller?.bind(
+        togglePlayback: _player.playOrPause,
+        seekBy: _seekBy,
+        toggleSubtitles: _toggleSubtitles,
+      );
+    }
     if (oldWidget.channel.url != widget.channel.url ||
         oldWidget.channel.headers != widget.channel.headers ||
         oldWidget.retryToken != widget.retryToken) {
@@ -179,7 +253,26 @@ class _PlaybackState extends State<Playback> {
     }
   }
 
+  Future<void> _seekBy(Duration delta) async {
+    var target = _position + delta;
+    if (target < Duration.zero) target = Duration.zero;
+    if (_duration > Duration.zero && target > _duration) target = _duration;
+    await _player.seek(target);
+  }
+
+  Future<void> _toggleSubtitles() async {
+    final tracks = _player.state.tracks.subtitle
+        .where((track) => track.id != 'auto' && track.id != 'no')
+        .toList();
+    if (widget.controller?.subtitlesEnabled ?? false) {
+      await _player.setSubtitleTrack(SubtitleTrack.no());
+    } else if (tracks.isNotEmpty) {
+      await _player.setSubtitleTrack(tracks.first);
+    }
+  }
+
   Future<void> _open() async {
+    final generation = ++_openGeneration;
     _graceTimer?.cancel();
     _graceTimer = null;
     _started = false;
@@ -188,11 +281,27 @@ class _PlaybackState extends State<Playback> {
     _position = Duration.zero;
     _duration = Duration.zero;
     _pendingError = null;
+    widget.controller?.update(
+      isPlaying: true,
+      subtitlesOn: false,
+      subtitlesAvailable: false,
+    );
     _setError(null);
     try {
+      // A retry is a genuinely new request, not another open layered over the
+      // failed one.
+      await _player.stop();
+      if (!mounted || generation != _openGeneration) return;
       await _player.open(
         Media(widget.channel.url, httpHeaders: widget.channel.headers),
+        play: false,
       );
+      if (!mounted || generation != _openGeneration) return;
+      // Providers often mark a subtitle track as default. Keep captions off
+      // until the viewer explicitly enables them.
+      await _player.setSubtitleTrack(SubtitleTrack.no());
+      widget.controller?.update(subtitlesOn: false);
+      await _player.play();
     } catch (_) {
       _reportError('Unable to open this stream.');
     }
@@ -205,6 +314,8 @@ class _PlaybackState extends State<Playback> {
     // The menus are drawn at whatever rate the display prefers.
     unawaited(SystemChannel.clearFrameRate());
     _graceTimer?.cancel();
+    _openGeneration++;
+    widget.controller?.unbind();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }

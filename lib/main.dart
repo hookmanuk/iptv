@@ -46,6 +46,7 @@ class PlaybackRequest {
     required this.onProgress,
     required this.retryToken,
     required this.onErrorChanged,
+    required this.controller,
   });
 
   final Channel channel;
@@ -55,6 +56,7 @@ class PlaybackRequest {
   /// Bumped to reopen the stream, which is how a remote retries a failure.
   final int retryToken;
   final ValueChanged<bool> onErrorChanged;
+  final PlaybackController controller;
 }
 
 /// Builds the video surface. Replaceable so the screen around the player can
@@ -196,6 +198,14 @@ class _HomeScreenState extends State<HomeScreen> {
   /// the resume episode, even when it has not been built yet.
   static const _episodeExtent = 96.0;
   final _episodeScroll = ScrollController();
+  final _browserScroll = ScrollController();
+  final _seriesBackFocus = FocusNode(debugLabel: 'back to series');
+  final _browserReturnFocus = FocusNode(debugLabel: 'return browser row');
+  final _episodeReturnFocus = FocusNode(debugLabel: 'return episode row');
+  String? _browserReturnUrl;
+  String? _episodeReturnUrl;
+  double? _seriesReturnOffset;
+  Channel? _preview;
 
   /// Fullscreen playback: where to pick up, and the fading controls.
   Duration? _resumeAt;
@@ -204,6 +214,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Channel? _selectedSeries;
   final _playerFocus = FocusNode(debugLabel: 'player');
   final _playerCloseFocus = FocusNode(debugLabel: 'close player');
+  final _playbackController = PlaybackController();
   bool _controlsVisible = true;
   Timer? _controlsTimer;
 
@@ -254,9 +265,14 @@ class _HomeScreenState extends State<HomeScreen> {
     _firstRowFocus.dispose();
     _resumeFocus.dispose();
     _episodeScroll.dispose();
+    _browserScroll.dispose();
+    _seriesBackFocus.dispose();
+    _browserReturnFocus.dispose();
+    _episodeReturnFocus.dispose();
     _controlsTimer?.cancel();
     _playerFocus.dispose();
     _playerCloseFocus.dispose();
+    _playbackController.dispose();
     super.dispose();
   }
 
@@ -293,15 +309,23 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (open) {
-        _focusRegion(
-          _browserRegion,
-          _browserLastFocus,
-          preferred: _firstRowFocus,
-        );
+        _focusBrowser();
       } else {
         _focusRegion(_homeRegion, _homeLastFocus);
       }
     });
+  }
+
+  void _focusBrowser() {
+    _focusRegion(
+      _browserRegion,
+      _series != null && _episodeReturnFocus.context != null
+          ? _episodeReturnFocus
+          : _browserReturnFocus.context != null
+          ? _browserReturnFocus
+          : _browserLastFocus,
+      preferred: _firstRowFocus,
+    );
   }
 
   void _endReorder() {
@@ -374,11 +398,14 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-      // For an episode this describes the series it belongs to.
       (
-        target.kind == MediaKind.series ? 'Series info' : 'Info',
+        _episodeIndexOf(channel) >= 0
+            ? 'Episode info'
+            : target.kind == MediaKind.series
+            ? 'Series info'
+            : 'Info',
         Icons.info_outline_rounded,
-        () => _showInfo(target),
+        () => _showInfo(channel),
       ),
     ];
 
@@ -412,6 +439,7 @@ class _HomeScreenState extends State<HomeScreen> {
       channel: channel,
       library: widget.library,
       loader: widget.infoLoader ?? _loadMediaInfo,
+      isEpisode: _episodeIndexOf(channel) >= 0,
     ),
   );
 
@@ -433,6 +461,22 @@ class _HomeScreenState extends State<HomeScreen> {
     _episodeError = null;
   }
 
+  void _closeSeriesAndRestore() {
+    final offset = _seriesReturnOffset;
+    setState(_closeSeries);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (offset != null && _browserScroll.hasClients) {
+        _browserScroll.jumpTo(
+          offset.clamp(0.0, _browserScroll.position.maxScrollExtent),
+        );
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusBrowser();
+      });
+    });
+  }
+
   /// Opens a channel, film or episode. A series is a folder, so it drills the
   /// browser into its episode list instead.
   void _open(Channel channel) {
@@ -448,6 +492,7 @@ class _HomeScreenState extends State<HomeScreen> {
           (_episodes?.any((episode) => episode.url == channel.url) ?? false)
           ? _series
           : null;
+      if (_selectedSeries != null) _episodeReturnUrl = channel.url;
       _resumeAt = widget.library.resumePoint(channel.url);
       _endReorder();
     });
@@ -519,11 +564,7 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_browserOpen) {
-        _focusRegion(
-          _browserRegion,
-          _browserLastFocus,
-          preferred: _firstRowFocus,
-        );
+        _focusBrowser();
       } else {
         _focusRegion(_homeRegion, _homeLastFocus);
       }
@@ -538,6 +579,8 @@ class _HomeScreenState extends State<HomeScreen> {
   );
 
   Future<void> _openSeries(Channel series) async {
+    _browserReturnUrl = series.url;
+    _seriesReturnOffset = _browserScroll.hasClients ? _browserScroll.offset : 0;
     setState(() {
       _series = series;
       _episodes = null;
@@ -847,24 +890,54 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _handleBack() {
+    if (_moving != null) {
+      setState(() => _moving = null);
+    } else if (_reordering) {
+      setState(_endReorder);
+    } else if (_selected != null) {
+      _closePlayer();
+    } else if (_series != null) {
+      _closeSeriesAndRestore();
+    } else if (_browserOpen) {
+      _setBrowserOpen(false);
+    } else {
+      unawaited(_confirmExit());
+    }
+  }
+
+  Future<void> _confirmExit() => showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialogContext) => PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) SystemNavigator.pop();
+      },
+      child: AlertDialog(
+        title: const Text('Exit IPTV?'),
+        content: const Text(
+          'Press Back again to exit the app, or choose Cancel to stay.',
+        ),
+        actions: [
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.library,
     builder: (context, _) => PopScope(
-      // Back steps out of the layers one at a time before leaving the app.
-      canPop:
-          _moving == null && !_reordering && _selected == null && !_browserOpen,
+      // Every Back is handled so the root screen can require confirmation.
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (_moving != null) {
-          setState(() => _moving = null);
-        } else if (_reordering) {
-          setState(_endReorder);
-        } else if (_selected != null) {
-          _closePlayer();
-        } else if (_browserOpen) {
-          _setBrowserOpen(false);
-        }
+        if (!didPop) _handleBack();
       },
       // The group spans the app bar as well as the body, so the directional
       // buttons can reach the title bar controls from the content below.
@@ -874,85 +947,102 @@ class _HomeScreenState extends State<HomeScreen> {
             ? Scaffold(backgroundColor: Colors.black, body: _fullscreenPlayer())
             : Scaffold(
                 resizeToAvoidBottomInset: _browserOpen,
-                appBar: AppBar(
-                  backgroundColor: const Color(0xFF0C1017),
-                  toolbarHeight: 76,
-                  title: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.sensors, color: Color(0xFF8AE8BE)),
-                      SizedBox(width: 12),
-                      Text(
-                        'IPTV',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 3,
-                        ),
+                appBar: PreferredSize(
+                  preferredSize: const Size.fromHeight(58),
+                  child: Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onKeyEvent: (_, event) {
+                      if (event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                          _browserOpen) {
+                        _focusBrowser();
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: AppBar(
+                      backgroundColor: const Color(0xFF0C1017),
+                      toolbarHeight: 58,
+                      titleSpacing: 8,
+                      title: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.sensors, color: Color(0xFF8AE8BE)),
+                          SizedBox(width: 12),
+                          Text(
+                            'IPTV',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 3,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                  actions: [
-                    if (widget.library.channels.isNotEmpty)
-                      IconButton(
-                        key: const Key('browser-toggle'),
-                        tooltip: _browserOpen
-                            ? 'Hide all channels'
-                            : 'Show all channels',
-                        onPressed: () => _setBrowserOpen(!_browserOpen),
-                        icon: Icon(
-                          _browserOpen
-                              ? Icons.menu_open_rounded
-                              : Icons.subject_rounded,
+                      actions: [
+                        if (widget.library.channels.isNotEmpty)
+                          IconButton(
+                            key: const Key('browser-toggle'),
+                            tooltip: _browserOpen
+                                ? 'Hide all channels'
+                                : 'Show all channels',
+                            onPressed: () => _setBrowserOpen(!_browserOpen),
+                            icon: Icon(
+                              _browserOpen
+                                  ? Icons.menu_open_rounded
+                                  : Icons.subject_rounded,
+                            ),
+                          ),
+                        IconButton(
+                          key: const Key('settings-button'),
+                          tooltip: 'Settings',
+                          onPressed: () => showDialog<void>(
+                            context: context,
+                            builder: (_) => SettingsScreen(
+                              downloader: widget.updateDownloader,
+                              installer: widget.updateInstaller,
+                              checker: widget.releaseChecker,
+                            ),
+                          ),
+                          icon: const Icon(Icons.settings_outlined),
                         ),
-                      ),
-                    IconButton(
-                      key: const Key('settings-button'),
-                      tooltip: 'Settings',
-                      onPressed: () => showDialog<void>(
-                        context: context,
-                        builder: (_) => SettingsScreen(
-                          downloader: widget.updateDownloader,
-                          installer: widget.updateInstaller,
-                          checker: widget.releaseChecker,
+                        PopupMenuButton<String>(
+                          key: const Key('add-channels-menu'),
+                          enabled: !_busy,
+                          tooltip: 'Add channels',
+                          icon: const Icon(Icons.add_circle_outline),
+                          onSelected: (value) {
+                            if (value == 'xtream') {
+                              _importXtream();
+                            } else if (value == 'stream') {
+                              _openStream();
+                            } else {
+                              _import(fromFile: value == 'file');
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'xtream',
+                              child: Text('Xtream Codes login'),
+                            ),
+                            PopupMenuItem(
+                              value: 'url',
+                              child: Text('Import playlist URL'),
+                            ),
+                            PopupMenuItem(
+                              value: 'file',
+                              child: Text('Import M3U file'),
+                            ),
+                            PopupMenuItem(
+                              value: 'stream',
+                              child: Text('Open stream'),
+                            ),
+                          ],
                         ),
-                      ),
-                      icon: const Icon(Icons.settings_outlined),
-                    ),
-                    PopupMenuButton<String>(
-                      key: const Key('add-channels-menu'),
-                      enabled: !_busy,
-                      tooltip: 'Add channels',
-                      icon: const Icon(Icons.add_circle_outline),
-                      onSelected: (value) {
-                        if (value == 'xtream') {
-                          _importXtream();
-                        } else if (value == 'stream') {
-                          _openStream();
-                        } else {
-                          _import(fromFile: value == 'file');
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(
-                          value: 'xtream',
-                          child: Text('Xtream Codes login'),
-                        ),
-                        PopupMenuItem(
-                          value: 'url',
-                          child: Text('Import playlist URL'),
-                        ),
-                        PopupMenuItem(
-                          value: 'file',
-                          child: Text('Import M3U file'),
-                        ),
-                        PopupMenuItem(
-                          value: 'stream',
-                          child: Text('Open stream'),
-                        ),
+                        const SizedBox(width: 4),
                       ],
                     ),
-                    const SizedBox(width: 12),
-                  ],
+                  ),
                 ),
                 body: SafeArea(
                   child: Column(
@@ -986,7 +1076,22 @@ class _HomeScreenState extends State<HomeScreen> {
                                   Expanded(
                                     child: Focus(
                                       focusNode: _homeRegion,
-                                      child: _favoritesHome(),
+                                      child:
+                                          _browserOpen &&
+                                              _preview != null &&
+                                              _preview!.kind != MediaKind.live
+                                          ? MediaInfoPanel(
+                                              key: ValueKey(_preview!.url),
+                                              channel: _preview!,
+                                              library: widget.library,
+                                              loader:
+                                                  widget.infoLoader ??
+                                                  _loadMediaInfo,
+                                              isEpisode:
+                                                  _episodeIndexOf(_preview!) >=
+                                                  0,
+                                            )
+                                          : _favoritesHome(),
                                     ),
                                   ),
                                 ],
@@ -1279,9 +1384,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     IconButton(
                       key: const Key('series-back'),
+                      focusNode: _seriesBackFocus,
                       autofocus: true,
                       tooltip: 'Back to series',
-                      onPressed: () => setState(_closeSeries),
+                      onPressed: _closeSeriesAndRestore,
                       icon: const Icon(Icons.arrow_back_rounded),
                     ),
                     Expanded(
@@ -1367,7 +1473,22 @@ class _HomeScreenState extends State<HomeScreen> {
                   series,
                   favorite: widget.library.isFavorite(series.url),
                 ),
-                focusNode: resume ? _resumeFocus : null,
+                focusNode: _episodeReturnUrl == episode.url
+                    ? _episodeReturnFocus
+                    : resume
+                    ? _resumeFocus
+                    : null,
+                onArrowUp: index == 0
+                    ? () => _seriesBackFocus.requestFocus()
+                    : null,
+                onHighlighted: (highlighted) {
+                  if (highlighted) _episodeReturnUrl = episode.url;
+                },
+                onHover: (hovering) {
+                  if (hovering && _preview?.url != episode.url) {
+                    setState(() => _preview = episode);
+                  }
+                },
                 watched: widget.library.isWatched(episode.url),
                 progress: progress?.fraction ?? 0,
                 badge: resume
@@ -1411,6 +1532,7 @@ class _HomeScreenState extends State<HomeScreen> {
         )
         .toList();
     return CustomScrollView(
+      controller: _browserScroll,
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
@@ -1545,12 +1667,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 channel: channel,
                 selected: active,
                 favorite: library.isFavorite(channel.url),
-                autofocus: index == 0,
-                focusNode: index == 0 ? _firstRowFocus : null,
-                // A series row opens its episodes, so its star needs its own
-                // stop for a remote to reach it, and wording that says the
-                // whole series is what gets favourited.
-                focusableFavorite: channel.kind == MediaKind.series,
+                autofocus: index == 0 && _browserReturnUrl == null,
                 favoriteTooltip: channel.kind == MediaKind.series
                     ? _favoriteLabel(
                         channel,
@@ -1562,6 +1679,22 @@ class _HomeScreenState extends State<HomeScreen> {
                 onToggleFavorite: () =>
                     _persist(library.toggleFavorite(channel)),
                 onMenu: () => _showItemMenu(channel),
+                onHighlighted: (highlighted) {
+                  if (!highlighted) return;
+                  _browserReturnUrl = channel.url;
+                },
+                onHover: (hovering) {
+                  if (channel.kind != MediaKind.live &&
+                      hovering &&
+                      _preview?.url != channel.url) {
+                    setState(() => _preview = channel);
+                  }
+                },
+                focusNode: _browserReturnUrl == channel.url
+                    ? _browserReturnFocus
+                    : index == 0
+                    ? _firstRowFocus
+                    : null,
                 onPlay: () => _open(channel),
               );
             },
@@ -1642,6 +1775,23 @@ class _HomeScreenState extends State<HomeScreen> {
           _retryPlayback();
           return KeyEventResult.handled;
         }
+        if (key == LogicalKeyboardKey.mediaPlayPause ||
+            key == LogicalKeyboardKey.pause ||
+            key == LogicalKeyboardKey.space) {
+          unawaited(_playbackController.playOrPause());
+          _showControls();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowLeft) {
+          unawaited(_playbackController.seekBy(const Duration(seconds: -30)));
+          _showControls();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowRight) {
+          unawaited(_playbackController.seekBy(const Duration(seconds: 30)));
+          _showControls();
+          return KeyEventResult.handled;
+        }
         // The first press after the controls fade only brings them back.
         if (!_controlsVisible) {
           _showControls(takeFocus: true);
@@ -1684,6 +1834,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onProgress: report,
               retryToken: _retryToken,
               onErrorChanged: _onPlayerError,
+              controller: _playbackController,
             );
             final build = widget.playbackBuilder;
             return build != null
@@ -1694,6 +1845,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onProgress: request.onProgress,
                     retryToken: request.retryToken,
                     onErrorChanged: request.onErrorChanged,
+                    controller: request.controller,
                   );
           },
         ),
@@ -1720,48 +1872,96 @@ class _HomeScreenState extends State<HomeScreen> {
                     top: false,
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(20, 24, 12, 6),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.play_circle_outline,
-                            color: Color(0xFF8AE8BE),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              channel.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 16,
+                      child: AnimatedBuilder(
+                        animation: _playbackController,
+                        builder: (context, _) => Row(
+                          children: [
+                            const Icon(
+                              Icons.play_circle_outline,
+                              color: Color(0xFF8AE8BE),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                channel.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 16,
+                                ),
                               ),
                             ),
-                          ),
-                          IconButton(
-                            tooltip: _favoriteLabel(
-                              favoriteTarget,
-                              favorite: favorite,
+                            IconButton(
+                              tooltip: 'Back 30 seconds',
+                              onPressed: () => unawaited(
+                                _playbackController.seekBy(
+                                  const Duration(seconds: -30),
+                                ),
+                              ),
+                              icon: const Icon(Icons.replay_30_rounded),
                             ),
-                            onPressed: () => _persist(
-                              widget.library.toggleFavorite(favoriteTarget),
+                            IconButton(
+                              tooltip: _playbackController.playing
+                                  ? 'Pause'
+                                  : 'Play',
+                              onPressed: () =>
+                                  unawaited(_playbackController.playOrPause()),
+                              icon: Icon(
+                                _playbackController.playing
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                              ),
                             ),
-                            icon: Icon(
-                              favorite
-                                  ? Icons.star_rounded
-                                  : Icons.star_outline_rounded,
-                              color: favorite
-                                  ? const Color(0xFF8AE8BE)
-                                  : Colors.white70,
+                            IconButton(
+                              tooltip: 'Forward 30 seconds',
+                              onPressed: () => unawaited(
+                                _playbackController.seekBy(
+                                  const Duration(seconds: 30),
+                                ),
+                              ),
+                              icon: const Icon(Icons.forward_30_rounded),
                             ),
-                          ),
-                          IconButton(
-                            focusNode: _playerCloseFocus,
-                            tooltip: 'Close player',
-                            onPressed: _closePlayer,
-                            icon: const Icon(Icons.close),
-                          ),
-                        ],
+                            IconButton(
+                              tooltip: _playbackController.subtitlesEnabled
+                                  ? 'Turn subtitles off'
+                                  : 'Turn subtitles on',
+                              onPressed: _playbackController.hasSubtitles
+                                  ? () => unawaited(
+                                      _playbackController.toggleSubtitles(),
+                                    )
+                                  : null,
+                              icon: Icon(
+                                _playbackController.subtitlesEnabled
+                                    ? Icons.subtitles_rounded
+                                    : Icons.subtitles_off_rounded,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: _favoriteLabel(
+                                favoriteTarget,
+                                favorite: favorite,
+                              ),
+                              onPressed: () => _persist(
+                                widget.library.toggleFavorite(favoriteTarget),
+                              ),
+                              icon: Icon(
+                                favorite
+                                    ? Icons.star_rounded
+                                    : Icons.star_outline_rounded,
+                                color: favorite
+                                    ? const Color(0xFF8AE8BE)
+                                    : Colors.white70,
+                              ),
+                            ),
+                            IconButton(
+                              focusNode: _playerCloseFocus,
+                              tooltip: 'Close player',
+                              onPressed: _closePlayer,
+                              icon: const Icon(Icons.close),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

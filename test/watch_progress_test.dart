@@ -56,9 +56,7 @@ void main() {
         seriesLoader: (_, _) async => episodes(count),
         // media_kit has no native player under test, so the screen around it
         // can only be exercised with the video surface stubbed out.
-        playbackBuilder: stubPlayer
-            ? (_) => const SizedBox.shrink()
-            : null,
+        playbackBuilder: stubPlayer ? (_) => const SizedBox.shrink() : null,
       ),
     );
     await tester.pumpAndSettle();
@@ -78,7 +76,11 @@ void main() {
       final store = await makeLibrary();
       final list = episodes(4);
       // Half way through the second episode.
-      await store.recordProgress(list[1].url, const Duration(minutes: 30), hour);
+      await store.recordProgress(
+        list[1].url,
+        const Duration(minutes: 30),
+        hour,
+      );
       expect(store.resumeIndex(list), 1);
       expect(store.resumePoint(list[1].url), const Duration(minutes: 30));
     });
@@ -86,7 +88,11 @@ void main() {
     test('past the threshold it moves to the next episode', () async {
       final store = await makeLibrary();
       final list = episodes(4);
-      await store.recordProgress(list[1].url, const Duration(minutes: 55), hour);
+      await store.recordProgress(
+        list[1].url,
+        const Duration(minutes: 55),
+        hour,
+      );
       expect(store.isWatched(list[1].url), isTrue);
       expect(store.resumeIndex(list), 2);
       // Nothing to resume in a finished episode.
@@ -103,7 +109,11 @@ void main() {
     test('progress survives a restart and live streams are ignored', () async {
       final store = await makeLibrary();
       final list = episodes(4);
-      await store.recordProgress(list[0].url, const Duration(minutes: 20), hour);
+      await store.recordProgress(
+        list[0].url,
+        const Duration(minutes: 20),
+        hour,
+      );
       // A live stream reports no duration, so there is nothing to record.
       await store.recordProgress(
         'https://example.com/live/1.ts',
@@ -129,20 +139,21 @@ void main() {
     });
   });
 
-  testWidgets('a series can be favourited from the browser without opening it', (
-    tester,
-  ) async {
-    final store = await makeLibrary();
-    await pumpAndOpenSeries(tester, store);
+  testWidgets(
+    'a series can be favourited from the browser without opening it',
+    (tester) async {
+      final store = await makeLibrary();
+      await pumpAndOpenSeries(tester, store);
 
-    // The star on a series row is a focus stop of its own, so a remote can
-    // reach it rather than only being able to open the episodes.
-    await tester.tap(find.byTooltip('Add series to favourites'));
-    await tester.pumpAndSettle();
-    expect(store.favorites, [series.url]);
-    // Favouriting did not drill into the series.
-    expect(find.text('Episode 1'), findsNothing);
-  });
+      // The star on a series row is a focus stop of its own, so a remote can
+      // reach it rather than only being able to open the episodes.
+      await tester.tap(find.byTooltip('Add series to favourites'));
+      await tester.pumpAndSettle();
+      expect(store.favorites, [series.url]);
+      // Favouriting did not drill into the series.
+      expect(find.text('Episode 1'), findsNothing);
+    },
+  );
 
   testWidgets('the menu button favourites a series from the browser', (
     tester,
@@ -151,7 +162,11 @@ void main() {
     await pumpAndOpenSeries(tester, store);
 
     Focus.of(
-      tester.element(find.byKey(const ValueKey('channel-${'https://example.com/series/12'}'))),
+      tester.element(
+        find.byKey(
+          const ValueKey('channel-${'https://example.com/series/12'}'),
+        ),
+      ),
     ).requestFocus();
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
@@ -189,7 +204,9 @@ void main() {
 
     // Episode 2 is part-watched, so it is offered again rather than skipped.
     expect(find.text('Resume'), findsOneWidget);
-    final resumed = find.byKey(const ValueKey('channel-https://example.com/series/12.mkv'));
+    final resumed = find.byKey(
+      const ValueKey('channel-https://example.com/series/12.mkv'),
+    );
     expect(Focus.of(tester.element(resumed)).hasPrimaryFocus, isTrue);
   });
 
@@ -276,10 +293,7 @@ void main() {
     );
     await store.replace(const [film], 'example.com', account: account);
     await tester.pumpWidget(
-      IptvApp(
-        library: store,
-        playbackBuilder: (_) => const SizedBox.shrink(),
-      ),
+      IptvApp(library: store, playbackBuilder: (_) => const SizedBox.shrink()),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('browser-toggle')));
@@ -306,9 +320,8 @@ void main() {
     await tester.tap(find.text('Episode 1'));
     await tester.pumpAndSettle();
 
-    double opacity() => tester
-        .widget<AnimatedOpacity>(find.byType(AnimatedOpacity))
-        .opacity;
+    double opacity() =>
+        tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity;
     expect(opacity(), 1);
 
     await tester.pump(const Duration(seconds: 5));
@@ -316,9 +329,7 @@ void main() {
     expect(opacity(), 0);
     // Hidden controls must not hold focus where a remote could hit them.
     expect(
-      Focus.of(
-        tester.element(find.byTooltip('Close player')),
-      ).hasPrimaryFocus,
+      Focus.of(tester.element(find.byTooltip('Close player'))).hasPrimaryFocus,
       isFalse,
     );
 
@@ -514,31 +525,82 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('a favourited series tile opens its episodes from the home grid', (
+  testWidgets('player buttons and remote keys control playback', (
     tester,
   ) async {
     final store = await makeLibrary();
-    await store.toggleFavorite(series);
-    final list = episodes(4);
-    await store.markWatched(list[0].url);
+    var toggles = 0;
+    var subtitleToggles = 0;
+    final seeks = <Duration>[];
     await tester.binding.setSurfaceSize(const Size(1000, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
-      IptvApp(library: store, seriesLoader: (_, _) async => episodes(4)),
+      IptvApp(
+        library: store,
+        playbackBuilder: (request) {
+          request.controller.bind(
+            togglePlayback: () async => toggles++,
+            seekBy: (delta) async => seeks.add(delta),
+            toggleSubtitles: () async => subtitleToggles++,
+          );
+          request.controller.update(subtitlesAvailable: true);
+          return const SizedBox.shrink();
+        },
+      ),
     );
     await tester.pumpAndSettle();
-
-    // The home grid holds the series, not its episodes.
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
     await tester.tap(
-      find.byKey(const ValueKey('favorite-https://example.com/series/12')),
+      find.byKey(const ValueKey('channel-https://example.com/live/1.ts')),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Episode 2'), findsOneWidget);
-    expect(find.text('Next up'), findsOneWidget);
-    final resumed = find.byKey(
-      const ValueKey('channel-https://example.com/series/12.mkv'),
-    );
-    expect(Focus.of(tester.element(resumed)).hasPrimaryFocus, isTrue);
+    await tester.tap(find.byTooltip('Pause'));
+    await tester.tap(find.byTooltip('Back 30 seconds'));
+    await tester.tap(find.byTooltip('Forward 30 seconds'));
+    await tester.tap(find.byTooltip('Turn subtitles on'));
+    await tester.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+
+    expect(toggles, 2);
+    expect(seeks, const [
+      Duration(seconds: -30),
+      Duration(seconds: 30),
+      Duration(seconds: -30),
+      Duration(seconds: 30),
+    ]);
+    expect(subtitleToggles, 1);
   });
+
+  testWidgets(
+    'a favourited series tile opens its episodes from the home grid',
+    (tester) async {
+      final store = await makeLibrary();
+      await store.toggleFavorite(series);
+      final list = episodes(4);
+      await store.markWatched(list[0].url);
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        IptvApp(library: store, seriesLoader: (_, _) async => episodes(4)),
+      );
+      await tester.pumpAndSettle();
+
+      // The home grid holds the series, not its episodes.
+      await tester.tap(
+        find.byKey(const ValueKey('favorite-https://example.com/series/12')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Episode 2'), findsOneWidget);
+      expect(find.text('Next up'), findsOneWidget);
+      final resumed = find.byKey(
+        const ValueKey('channel-https://example.com/series/12.mkv'),
+      );
+      expect(Focus.of(tester.element(resumed)).hasPrimaryFocus, isTrue);
+    },
+  );
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
@@ -125,6 +126,54 @@ void main() {
     );
     expect(find.byKey(const Key('kind-switch')), findsNothing);
     expect(find.byTooltip('Close player'), findsOneWidget);
+  });
+
+  testWidgets('Back and Up stay within the series browser', (tester) async {
+    final store = await libraryWith();
+    await tester.pumpWidget(
+      IptvApp(library: store, seriesLoader: (_, _) async => episodes),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('Series'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A Series'));
+    await tester.pumpAndSettle();
+
+    final first = find.byKey(
+      const ValueKey('channel-https://example.com/series/10.mkv'),
+    );
+    Focus.of(tester.element(first)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(
+      Focus.of(
+        tester.element(
+          find.descendant(
+            of: find.byKey(const Key('series-back')),
+            matching: find.byType(Icon),
+          ),
+        ),
+      ).hasPrimaryFocus,
+      isTrue,
+    );
+
+    Focus.of(tester.element(first)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.text('Episode info'), findsOneWidget);
+    await tester.tap(find.text('Episode info'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Episode'), findsWidgets);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('A Series'), findsOneWidget);
+    expect(find.text('1. Pilot'), findsNothing);
+    expect(find.byKey(const Key('browser-hide')), findsOneWidget);
   });
 
   testWidgets('TMDB trending filters and ranks playable catalogue items', (
