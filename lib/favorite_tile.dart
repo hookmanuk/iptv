@@ -1,0 +1,367 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'channel.dart';
+
+/// The logo for a channel, falling back to a generic icon when a playlist
+/// supplies no artwork or the artwork fails to load.
+class ChannelLogo extends StatelessWidget {
+  const ChannelLogo({super.key, required this.channel, this.size = 34});
+  final Channel channel;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final fallback = Icon(
+      Icons.tv_rounded,
+      size: size,
+      color: Colors.white54,
+    );
+    if (channel.logo == null) return fallback;
+    return Image.network(
+      channel.logo!,
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => fallback,
+    );
+  }
+}
+
+/// A favourite channel shown as a large icon-and-text tile.
+///
+/// Reordering is reachable from every input the app supports:
+///
+///  * TV remote and keyboard: with reorder mode on, OK/Enter picks the tile up,
+///    the directional buttons move it, and OK/Enter or Back puts it down.
+///  * Keyboard shortcut: Shift with an arrow key moves the focused tile
+///    straight away, without turning reorder mode on first.
+///  * Touch and mouse: long-press and drag onto another tile, or tap the arrow
+///    buttons each tile shows in reorder mode.
+class FavoriteTile extends StatefulWidget {
+  const FavoriteTile({
+    super.key,
+    required this.channel,
+    required this.index,
+    required this.columns,
+    required this.selected,
+    required this.reordering,
+    required this.moving,
+    required this.onPlay,
+    required this.onToggleFavorite,
+    required this.onPickUp,
+    required this.onDrop,
+    required this.onMoveBy,
+    required this.onMoveHere,
+    this.autofocus = false,
+  });
+
+  final Channel channel;
+
+  /// Position in the favourites list, and the width of a grid row, so up and
+  /// down can move the tile by a whole row.
+  final int index;
+  final int columns;
+  final bool selected;
+
+  /// Reorder mode is on for the whole grid.
+  final bool reordering;
+
+  /// This tile is the one currently picked up.
+  final bool moving;
+  final VoidCallback onPlay;
+  final VoidCallback onToggleFavorite;
+  final VoidCallback onPickUp;
+  final VoidCallback onDrop;
+
+  /// Moves this tile [delta] positions through the list.
+  final ValueChanged<int> onMoveBy;
+
+  /// Moves the tile at the given position into this tile's place.
+  final ValueChanged<int> onMoveHere;
+  final bool autofocus;
+
+  @override
+  State<FavoriteTile> createState() => _FavoriteTileState();
+}
+
+class _FavoriteTileState extends State<FavoriteTile> {
+  bool _focused = false;
+  bool _hovering = false;
+
+  @override
+  void didUpdateWidget(covariant FavoriteTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Keep a tile that is being moved on screen as it travels between rows.
+    if (widget.moving && widget.index != oldWidget.index) _reveal();
+  }
+
+  void _reveal() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        Scrollable.ensureVisible(
+          context,
+          alignment: 0.5,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _onFocusChange(bool focused) {
+    if (_focused == focused) return;
+    setState(() => _focused = focused);
+    if (focused) _reveal();
+    // Dropping the tile when focus leaves avoids a picked-up tile the user can
+    // no longer steer.
+    if (!focused && widget.moving) widget.onDrop();
+  }
+
+  static bool _isActivate(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.enter ||
+      key == LogicalKeyboardKey.numpadEnter ||
+      key == LogicalKeyboardKey.select ||
+      key == LogicalKeyboardKey.space;
+
+  int? _delta(LogicalKeyboardKey key) => switch (key) {
+    LogicalKeyboardKey.arrowLeft => -1,
+    LogicalKeyboardKey.arrowRight => 1,
+    LogicalKeyboardKey.arrowUp => -widget.columns,
+    LogicalKeyboardKey.arrowDown => widget.columns,
+    _ => null,
+  };
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+
+    if (widget.moving) {
+      final delta = _delta(key);
+      if (delta != null) {
+        widget.onMoveBy(delta);
+        return KeyEventResult.handled;
+      }
+      if (_isActivate(key) ||
+          key == LogicalKeyboardKey.escape ||
+          key == LogicalKeyboardKey.goBack) {
+        widget.onDrop();
+        return KeyEventResult.handled;
+      }
+      // Nothing else may act on the grid while a tile is in flight.
+      return KeyEventResult.handled;
+    }
+
+    if (widget.reordering && _isActivate(key)) {
+      widget.onPickUp();
+      return KeyEventResult.handled;
+    }
+
+    if (HardwareKeyboard.instance.isShiftPressed) {
+      final delta = _delta(key);
+      if (delta != null) {
+        widget.onMoveBy(delta);
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: DragTarget<int>(
+        onWillAcceptWithDetails: (details) => details.data != widget.index,
+        onAcceptWithDetails: (details) => widget.onMoveHere(details.data),
+        builder: (context, candidate, _) => LongPressDraggable<int>(
+          data: widget.index,
+          delay: const Duration(milliseconds: 250),
+          feedback: _DragFeedback(channel: widget.channel),
+          childWhenDragging: Opacity(opacity: 0.3, child: _tile(colors, false)),
+          child: _tile(colors, candidate.isNotEmpty),
+        ),
+      ),
+    );
+  }
+
+  Widget _tile(ColorScheme colors, bool dropTarget) {
+    final highlighted = _focused || _hovering;
+    final borderColor = widget.moving
+        ? colors.secondary
+        : _focused || dropTarget
+        ? colors.primary
+        : Colors.transparent;
+    return AnimatedScale(
+      scale: widget.moving ? 1.04 : 1,
+      duration: const Duration(milliseconds: 140),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        decoration: BoxDecoration(
+          color: widget.moving
+              ? const Color(0xFF24413A)
+              : widget.selected
+              ? const Color(0xFF1B332F)
+              : highlighted
+              ? const Color(0xFF22352F)
+              : const Color(0xFF161D27),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: borderColor, width: 3),
+          boxShadow: _focused || widget.moving
+              ? [
+                  BoxShadow(
+                    color: colors.primary.withValues(alpha: 0.22),
+                    blurRadius: 20,
+                    spreadRadius: 1,
+                  ),
+                ]
+              : null,
+        ),
+        // The key handler sits above the ink well's focus node so a picked-up
+        // tile consumes the directional buttons before the traversal policy
+        // moves focus off it.
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _onKey,
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(15),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              autofocus: widget.autofocus,
+              onFocusChange: _onFocusChange,
+              onHover: (hovering) => setState(() => _hovering = hovering),
+              onTap: widget.moving
+                  ? widget.onDrop
+                  : widget.reordering
+                  ? widget.onPickUp
+                  : widget.onPlay,
+              child: _content(colors),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _content(ColorScheme colors) => Padding(
+    key: ValueKey('favorite-${widget.channel.url}'),
+    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+    child: Column(
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: ChannelLogo(channel: widget.channel),
+                ),
+              ),
+              // Touch and mouse keep a direct favourite action. Excluding it
+              // from traversal keeps one predictable remote stop per tile.
+              if (!widget.reordering)
+                Positioned(
+                  top: -6,
+                  right: -10,
+                  child: ExcludeFocus(
+                    child: IconButton(
+                      tooltip: 'Remove favourite',
+                      onPressed: widget.onToggleFavorite,
+                      icon: Icon(Icons.star_rounded, color: colors.primary),
+                    ),
+                  ),
+                ),
+              if (widget.moving)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  child: Icon(
+                    Icons.open_with_rounded,
+                    size: 20,
+                    color: colors.secondary,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Text(
+          widget.channel.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontWeight: _focused || widget.selected || widget.moving
+                ? FontWeight.w700
+                : FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          widget.channel.group,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 12, color: Colors.white60),
+        ),
+        if (widget.reordering)
+          ExcludeFocus(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: 'Move ${widget.channel.name} earlier',
+                  onPressed: widget.index == 0
+                      ? null
+                      : () => widget.onMoveBy(-1),
+                  icon: const Icon(Icons.chevron_left_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Move ${widget.channel.name} later',
+                  onPressed: () => widget.onMoveBy(1),
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+/// The card that follows the pointer during a touch or mouse drag.
+class _DragFeedback extends StatelessWidget {
+  const _DragFeedback({required this.channel});
+  final Channel channel;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: const Color(0xFF24413A),
+      elevation: 12,
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        width: 150,
+        height: 120,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: colors.secondary, width: 3),
+        ),
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          children: [
+            Expanded(child: ChannelLogo(channel: channel, size: 28)),
+            const SizedBox(height: 6),
+            Text(
+              channel.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

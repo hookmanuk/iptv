@@ -16,9 +16,10 @@ class Library extends ChangeNotifier {
             )
             .where((channel) => networkUri(channel.url) != null)
             .toList();
-        final savedFavorites = Set<String>.from(json['favorites'] as List);
         channels = restored;
-        favorites = savedFavorites;
+        // Favourites are stored in display order. Older releases wrote an
+        // unordered set to the same field, so any order is acceptable input.
+        _setFavorites((json['favorites'] as List).cast<String>());
         sourceName = json['sourceName'] as String? ?? 'My playlist';
       }
     } catch (_) {
@@ -29,15 +30,39 @@ class Library extends ChangeNotifier {
 
   final SharedPreferences preferences;
   List<Channel> channels = [];
-  Set<String> favorites = {};
+
+  /// Favourite channel URLs, in the order the home screen shows them.
+  List<String> favorites = [];
+  Set<String> _favoriteUrls = {};
   String sourceName = 'My library';
   String? loadError;
   Future<void> _pending = Future.value();
 
+  bool isFavorite(String url) => _favoriteUrls.contains(url);
+
+  /// The favourite channels in display order, skipping any that the current
+  /// playlist no longer contains.
+  List<Channel> get favoriteChannels {
+    final byUrl = {for (final channel in channels) channel.url: channel};
+    return [
+      for (final url in favorites)
+        if (byUrl[url] != null) byUrl[url]!,
+    ];
+  }
+
+  void _setFavorites(Iterable<String> urls) {
+    favorites = [];
+    _favoriteUrls = {};
+    for (final url in urls) {
+      if (_favoriteUrls.add(url)) favorites.add(url);
+    }
+  }
+
   Future<void> replace(List<Channel> imported, String name) {
     channels = imported;
     sourceName = name;
-    favorites.retainAll(imported.map((channel) => channel.url));
+    final kept = imported.map((channel) => channel.url).toSet();
+    _setFavorites(favorites.where(kept.contains));
     return _save();
   }
 
@@ -48,15 +73,34 @@ class Library extends ChangeNotifier {
     return _save();
   }
 
+  /// Adds a favourite at the end of the list, or removes an existing one.
   Future<void> toggleFavorite(Channel channel) {
-    if (!favorites.remove(channel.url)) favorites.add(channel.url);
+    if (_favoriteUrls.remove(channel.url)) {
+      favorites.remove(channel.url);
+    } else {
+      _favoriteUrls.add(channel.url);
+      favorites.add(channel.url);
+    }
+    return _save();
+  }
+
+  /// Moves [url] into the place currently held by [targetUrl], shifting the
+  /// others along. Both are identified by URL rather than position so that a
+  /// favourite the current playlist no longer contains — hidden from the grid
+  /// but still stored — cannot shift the move onto the wrong channel.
+  Future<void> moveFavorite(String url, String targetUrl) {
+    final from = favorites.indexOf(url);
+    final to = favorites.indexOf(targetUrl);
+    if (from < 0 || to < 0 || from == to) return Future.value();
+    favorites.removeAt(from);
+    favorites.insert(to, url);
     return _save();
   }
 
   Future<void> _save() {
     final payload = jsonEncode({
       'channels': channels.map((channel) => channel.toJson()).toList(),
-      'favorites': favorites.toList(),
+      'favorites': favorites,
       'sourceName': sourceName,
     });
     notifyListeners();
