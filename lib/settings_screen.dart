@@ -1,0 +1,379 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
+import 'system_channel.dart';
+
+/// Where release builds are published.
+const updateUrl =
+    'https://hookmanstatic.blob.core.windows.net/html/iptv/app-release.apk';
+
+/// Published beside the package, so the installed build can be compared
+/// against the latest one without downloading it first.
+const versionUrl =
+    'https://hookmanstatic.blob.core.windows.net/html/iptv/version.json';
+
+/// What the release location says the newest build is.
+class ReleaseInfo {
+  const ReleaseInfo({required this.version, required this.build, this.notes});
+
+  final String version;
+
+  /// The build number, which is what decides whether an update is newer;
+  /// it matches the `+n` in pubspec and Android's versionCode.
+  final int build;
+  final String? notes;
+
+  static ReleaseInfo? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final version = value['version']?.toString().trim();
+    final build = int.tryParse(value['build']?.toString() ?? '');
+    if (version == null || version.isEmpty || build == null) return null;
+    final notes = value['notes']?.toString().trim();
+    return ReleaseInfo(
+      version: version,
+      build: build,
+      notes: notes == null || notes.isEmpty ? null : notes,
+    );
+  }
+}
+
+/// Reads the published release details. Replaceable for tests.
+typedef ReleaseChecker = Future<ReleaseInfo?> Function();
+
+/// Downloads the update package, reporting progress from 0 to 1, and returns
+/// the file it wrote — or null if [cancelled] went true part-way through.
+/// Replaceable for tests.
+typedef UpdateDownloader =
+    Future<String?> Function(
+      void Function(double progress) onProgress,
+      bool Function() cancelled,
+    );
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({
+    super.key,
+    this.downloader,
+    this.installer,
+    this.checker,
+  });
+
+  final UpdateDownloader? downloader;
+  final Future<bool> Function(String path)? installer;
+  final ReleaseChecker? checker;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+enum _Stage { idle, downloading, installing, done, failed }
+
+enum _Check { checking, upToDate, available, failed }
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  String _version = '';
+  int _installedBuild = 0;
+  _Check _check = _Check.checking;
+  bool _checkFailed = false;
+  ReleaseInfo? _latest;
+  _Stage _stage = _Stage.idle;
+  double _progress = 0;
+  String? _message;
+  bool _cancelRequested = false;
+
+  /// A check that failed leaves the update available to try anyway: a missing
+  /// version file should not be able to block updating altogether.
+  bool get _canUpdate =>
+      SystemChannel.isSupported() &&
+      (_check == _Check.available || _check == _Check.failed);
+
+  @override
+  void initState() {
+    super.initState();
+    // Independent of each other: a slow version lookup must not hold up the
+    // check, and either one arriving re-decides what to offer.
+    unawaited(_readVersion());
+    unawaited(_checkForUpdate());
+  }
+
+  Future<void> _readVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      setState(() {
+        _version = '${info.version} (${info.buildNumber})';
+        _installedBuild = int.tryParse(info.buildNumber) ?? 0;
+        _decide();
+      });
+    } catch (_) {
+      if (mounted) setState(() => _version = 'unknown');
+    }
+  }
+
+  Future<void> _checkForUpdate() async {
+    setState(() {
+      _check = _Check.checking;
+      _checkFailed = false;
+      _message = null;
+    });
+    try {
+      final check = widget.checker ?? _fetchRelease;
+      final latest = await check();
+      if (!mounted) return;
+      setState(() {
+        _latest = latest;
+        _checkFailed = latest == null;
+        _decide();
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _latest = null;
+        _checkFailed = true;
+        _decide();
+      });
+    }
+  }
+
+  /// Build number decides. A published build no newer than the installed one
+  /// is not offered, so the same package is never downloaded twice.
+  void _decide() {
+    final latest = _latest;
+    _check = _checkFailed || latest == null
+        ? _Check.failed
+        : latest.build > _installedBuild
+        ? _Check.available
+        : _Check.upToDate;
+  }
+
+  static Future<ReleaseInfo?> _fetchRelease() async {
+    final client = http.Client();
+    try {
+      final response = await client
+          .get(Uri.parse(versionUrl))
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode < 200 || response.statusCode >= 300) return null;
+      return ReleaseInfo.fromJson(jsonDecode(response.body));
+    } finally {
+      client.close();
+    }
+  }
+
+  void _cancel() {
+    if (_stage != _Stage.downloading) return;
+    setState(() => _cancelRequested = true);
+  }
+
+  Future<void> _update() async {
+    if (_stage == _Stage.downloading || _stage == _Stage.installing) return;
+    if (!_canUpdate) return;
+    setState(() {
+      _stage = _Stage.downloading;
+      _progress = 0;
+      _message = null;
+      _cancelRequested = false;
+    });
+    try {
+      final download = widget.downloader ?? _downloadUpdate;
+      final path = await download((progress) {
+        if (mounted) setState(() => _progress = progress);
+      }, () => _cancelRequested);
+      if (!mounted) return;
+      if (path == null) {
+        setState(() {
+          _stage = _Stage.idle;
+          _progress = 0;
+          _cancelRequested = false;
+          _message = 'Update cancelled.';
+        });
+        return;
+      }
+      setState(() => _stage = _Stage.installing);
+      final install = widget.installer ?? SystemChannel.installUpdate;
+      final started = await install(path);
+      if (!mounted) return;
+      setState(() {
+        _stage = started ? _Stage.done : _Stage.failed;
+        _message = started
+            ? 'Confirm the install when the system asks. If it refuses, allow '
+                  'this app to install unknown apps and try again.'
+            : 'The downloaded update could not be opened.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _stage = _Stage.failed;
+        _message =
+            'The update could not be downloaded. Check your connection and '
+            'try again.';
+      });
+    }
+  }
+
+  /// Streams the package to the path the host sets aside for it, so the
+  /// installer can read it back.
+  static Future<String?> _downloadUpdate(
+    void Function(double progress) onProgress,
+    bool Function() cancelled,
+  ) async {
+    final path = await SystemChannel.updateFilePath();
+    if (path == null) throw StateError('No update location on this platform.');
+    final client = http.Client();
+    try {
+      final response = await client
+          .send(http.Request('GET', Uri.parse(updateUrl)))
+          .timeout(const Duration(seconds: 60));
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw StateError('HTTP ${response.statusCode}');
+      }
+      final file = File(path);
+      final sink = file.openWrite();
+      var received = 0;
+      var aborted = false;
+      final total = response.contentLength ?? 0;
+      try {
+        await for (final chunk in response.stream) {
+          if (cancelled()) {
+            aborted = true;
+            break;
+          }
+          sink.add(chunk);
+          received += chunk.length;
+          if (total > 0) onProgress(received / total);
+        }
+      } finally {
+        await sink.close();
+      }
+      if (aborted) {
+        // A half-written package must never be left for the installer.
+        try {
+          await file.delete();
+        } catch (_) {}
+        return null;
+      }
+      if (received == 0) throw StateError('Empty download.');
+      return path;
+    } finally {
+      client.close();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final busy = _stage == _Stage.downloading || _stage == _Stage.installing;
+    final canUpdate = SystemChannel.isSupported();
+    return AlertDialog(
+      title: const Text('Settings'),
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('IPTV', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(
+              _version.isEmpty ? 'Reading version...' : 'Version $_version',
+              key: const Key('app-version'),
+              style: const TextStyle(color: Colors.white70),
+            ),
+            const Divider(height: 32),
+            Text(
+              key: const Key('update-status'),
+              switch ((canUpdate, _check)) {
+                (false, _) =>
+                  'Updates are published as an Android package. On Windows, '
+                      'replace the installed folder with a new build.',
+                (_, _Check.checking) => 'Checking for updates...',
+                (_, _Check.available) =>
+                  'Version ${_latest!.version} is available.',
+                (_, _Check.upToDate) => 'This is the latest version.',
+                (_, _Check.failed) =>
+                  'Could not check for updates. You can still try updating.',
+              },
+              style: TextStyle(
+                height: 1.5,
+                color: _check == _Check.available && canUpdate
+                    ? colors.primary
+                    : Colors.white70,
+              ),
+            ),
+            if (canUpdate &&
+                _check == _Check.available &&
+                _latest?.notes != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _latest!.notes!,
+                style: const TextStyle(color: Colors.white54, height: 1.5),
+              ),
+            ],
+            if (_stage == _Stage.downloading) ...[
+              const SizedBox(height: 18),
+              LinearProgressIndicator(
+                value: _progress == 0 ? null : _progress,
+                minHeight: 6,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _progress == 0
+                    ? 'Downloading...'
+                    : 'Downloading ${(_progress * 100).round()}%',
+                style: const TextStyle(color: Colors.white70),
+              ),
+            ],
+            if (_stage == _Stage.installing) ...[
+              const SizedBox(height: 18),
+              const Text(
+                'Opening the installer...',
+                style: TextStyle(color: Colors.white70),
+              ),
+            ],
+            if (_message != null) ...[
+              const SizedBox(height: 18),
+              Text(
+                _message!,
+                key: const Key('update-message'),
+                style: TextStyle(
+                  height: 1.5,
+                  color: _stage == _Stage.failed ? colors.error : colors.primary,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+        if (_stage == _Stage.downloading)
+          TextButton(
+            key: const Key('cancel-update-button'),
+            autofocus: true,
+            onPressed: _cancelRequested ? null : _cancel,
+            child: Text(_cancelRequested ? 'Cancelling...' : 'Cancel'),
+          )
+        // Already on the latest build: offer another look rather than a
+        // download that would install the same thing.
+        else if (canUpdate && _check == _Check.upToDate)
+          TextButton(
+            key: const Key('recheck-button'),
+            autofocus: true,
+            onPressed: busy ? null : _checkForUpdate,
+            child: const Text('Check again'),
+          )
+        else
+          TextButton(
+            key: const Key('update-button'),
+            autofocus: true,
+            onPressed: _canUpdate && !busy ? _update : null,
+            child: Text(_stage == _Stage.failed ? 'Try again' : 'Update'),
+          ),
+      ],
+    );
+  }
+}

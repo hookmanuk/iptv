@@ -38,7 +38,7 @@ class _XtreamLoginDialogState extends State<XtreamLoginDialog> {
     final client = http.Client();
     _client = client;
     try {
-      final load = widget.loader ?? XtreamApi(client).importLive;
+      final load = widget.loader ?? XtreamApi(client).importCatalogue;
       final result = await load(
         server: _server.text.trim(),
         username: _username.text.trim(),
@@ -71,7 +71,7 @@ class _XtreamLoginDialogState extends State<XtreamLoginDialog> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Use the login details from your provider. Importing live channels replaces your current channel list.',
+                'Use the login details from your provider. Importing live channels, movies and series replaces your current library. Your login is saved on this device so series episodes can be loaded when you open them.',
               ),
               const SizedBox(height: 20),
               TextFormField(
@@ -159,7 +159,10 @@ class _XtreamLoginDialogState extends State<XtreamLoginDialog> {
                       ),
                       SizedBox(width: 12),
                       Expanded(
-                        child: Text('Signing in and loading channels...'),
+                        child: Text(
+                          'Signing in and loading channels, movies and '
+                          'series...',
+                        ),
                       ),
                     ],
                   ),

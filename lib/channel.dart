@@ -1,3 +1,16 @@
+/// What a library entry is, and so how opening it behaves.
+enum MediaKind {
+  /// A live channel or a directly added stream.
+  live,
+
+  /// A film, or one episode of a series. Both play from a single URL.
+  movie,
+
+  /// A series: a folder of episodes fetched from the provider when opened,
+  /// rather than something that plays on its own.
+  series,
+}
+
 class Channel {
   const Channel({
     required this.name,
@@ -5,13 +18,29 @@ class Channel {
     this.group = 'General',
     this.logo,
     this.headers = const {},
+    this.kind = MediaKind.live,
+    this.seriesId,
+    this.streamId,
   });
 
   final String name;
+
+  /// The stream to play. For [MediaKind.series] this is not playable; it
+  /// identifies the series for storage and favourites.
   final String url;
   final String group;
   final String? logo;
   final Map<String, String> headers;
+  final MediaKind kind;
+
+  /// The provider's series id, set only for [MediaKind.series].
+  final String? seriesId;
+
+  /// The provider's stream id, set for films so their details can be looked
+  /// up. Null for M3U channels and for libraries saved before this existed.
+  final String? streamId;
+
+  bool get playable => kind != MediaKind.series;
 
   Map<String, dynamic> toJson() => {
     'name': name,
@@ -19,6 +48,9 @@ class Channel {
     'group': group,
     'logo': logo,
     'headers': headers,
+    'kind': kind.name,
+    'seriesId': seriesId,
+    'streamId': streamId,
   };
 
   factory Channel.fromJson(Map<String, dynamic> json) => Channel(
@@ -27,6 +59,10 @@ class Channel {
     group: json['group'] as String? ?? 'General',
     logo: json['logo'] as String?,
     headers: Map<String, String>.from(json['headers'] as Map? ?? {}),
+    // Libraries saved before movies and series existed hold live channels.
+    kind: MediaKind.values.asNameMap()[json['kind']] ?? MediaKind.live,
+    seriesId: json['seriesId'] as String?,
+    streamId: json['streamId'] as String?,
   );
 }
 

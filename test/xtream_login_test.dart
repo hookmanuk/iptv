@@ -37,7 +37,7 @@ void main() {
       await library.toggleFavorite(old);
       var calls = 0;
       await tester.pumpWidget(
-        TunerApp(
+        IptvApp(
           library: library,
           xtreamLoader:
               ({required server, required username, required password}) async {
@@ -96,7 +96,7 @@ void main() {
     final pending = Completer<XtreamImport>();
     var calls = 0;
     await tester.pumpWidget(
-      TunerApp(
+      IptvApp(
         library: library,
         xtreamLoader:
             ({required server, required username, required password}) {
@@ -142,7 +142,7 @@ void main() {
       tester.view.resetDevicePixelRatio();
       await tester.binding.setSurfaceSize(null);
     });
-    await tester.pumpWidget(TunerApp(library: await createLibrary()));
+    await tester.pumpWidget(IptvApp(library: await createLibrary()));
     await tester.ensureVisible(find.text('Xtream Codes login'));
     await tester.tap(find.text('Xtream Codes login'));
     await tester.pumpAndSettle();

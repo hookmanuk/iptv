@@ -1,0 +1,274 @@
+import 'dart:io';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:iptv/channel.dart';
+import 'package:iptv/library.dart';
+import 'package:iptv/main.dart';
+import 'package:iptv/settings_screen.dart';
+import 'package:iptv/system_channel.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  // These tests stand in for an Android host, which the desktop test runner
+  // is not.
+  setUp(() => SystemChannel.isSupported = () => true);
+  tearDown(() => SystemChannel.isSupported = () => Platform.isAndroid);
+
+  Future<Library> makeLibrary() async {
+    SharedPreferences.setMockInitialValues({});
+    final store = Library(await SharedPreferences.getInstance());
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+    ], 'Playlist');
+    return store;
+  }
+
+  // The installed build under test is 0, so any positive build is an update.
+  Future<ReleaseInfo?> newer() async =>
+      const ReleaseInfo(version: '9.9.9', build: 999, notes: 'Newer build.');
+
+  Future<void> openSettings(WidgetTester tester, Widget app) async {
+    await tester.pumpWidget(app);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('settings-button')));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('settings shows the version and installs an update', (
+    tester,
+  ) async {
+    var installed = <String>[];
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (onProgress, cancelled) async {
+          onProgress(0.5);
+          onProgress(1);
+          return '/tmp/app-release.apk';
+        },
+        updateInstaller: (path) async {
+          installed.add(path);
+          return true;
+        },
+      ),
+    );
+
+    expect(find.byKey(const Key('app-version')), findsOneWidget);
+    // The server the package comes from is not the user's concern.
+    expect(find.textContaining('hookmanstatic'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(installed, ['/tmp/app-release.apk']);
+    expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
+  testWidgets('a failed download can be retried', (tester) async {
+    var attempts = 0;
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (_, _) async {
+          attempts++;
+          if (attempts == 1) throw StateError('offline');
+          return '/tmp/app-release.apk';
+        },
+        updateInstaller: (_) async => true,
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('could not be downloaded'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Try again'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
+  testWidgets('an installer that refuses to open says so', (tester) async {
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (_) async => false,
+      ),
+    );
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('could not be opened'), findsOneWidget);
+  });
+
+  testWidgets('a download in progress can be cancelled', (tester) async {
+    var installs = 0;
+    late bool Function() wasCancelled;
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (onProgress, cancelled) async {
+          wasCancelled = cancelled;
+          onProgress(0.25);
+          // Hold the download open so the test can press Cancel.
+          while (!cancelled()) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          return null;
+        },
+        updateInstaller: (_) async {
+          installs++;
+          return true;
+        },
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pump();
+    expect(find.textContaining('Downloading'), findsOneWidget);
+    expect(wasCancelled(), isFalse);
+
+    await tester.tap(find.byKey(const Key('cancel-update-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Update cancelled.'), findsOneWidget);
+    // Nothing was handed to the installer, and Update is offered again.
+    expect(installs, 0);
+    expect(find.byKey(const Key('update-button')), findsOneWidget);
+  });
+
+  testWidgets('updating is offered only where a package can be installed', (
+    tester,
+  ) async {
+    SystemChannel.isSupported = () => false;
+    await openSettings(tester, IptvApp(library: await makeLibrary()));
+    expect(
+      tester.widget<TextButton>(find.byKey(const Key('update-button'))).onPressed,
+      isNull,
+    );
+    expect(find.textContaining('replace the installed folder'), findsOneWidget);
+  });
+
+  testWidgets('the newest published version is offered', (tester) async {
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: () async => const ReleaseInfo(
+          version: '1.2.3',
+          build: 7,
+          notes: 'Faster startup.',
+        ),
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (_) async => true,
+      ),
+    );
+    expect(find.text('Version 1.2.3 is available.'), findsOneWidget);
+    expect(find.text('Faster startup.'), findsOneWidget);
+    expect(find.byKey(const Key('update-button')), findsOneWidget);
+  });
+
+  testWidgets('an installed build that is current is not offered an update', (
+    tester,
+  ) async {
+    var downloads = 0;
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        // The test binding reports build 0, so nothing published is newer.
+        releaseChecker: () async =>
+            const ReleaseInfo(version: '0.0.0', build: 0),
+        updateDownloader: (_, _) async {
+          downloads++;
+          return '/tmp/app-release.apk';
+        },
+        updateInstaller: (_) async => true,
+      ),
+    );
+
+    expect(find.text('This is the latest version.'), findsOneWidget);
+    // Nothing to update to, so the button offers another look instead.
+    expect(find.byKey(const Key('update-button')), findsNothing);
+    await tester.tap(find.byKey(const Key('recheck-button')));
+    await tester.pumpAndSettle();
+    expect(downloads, 0);
+    expect(find.text('This is the latest version.'), findsOneWidget);
+  });
+
+  testWidgets('a version check that fails still allows updating', (
+    tester,
+  ) async {
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: () async => throw StateError('offline'),
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (_) async => true,
+      ),
+    );
+
+    expect(find.textContaining('Could not check for updates'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    // A missing version file must not be able to block updating altogether.
+    expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
+  group('frame rate matching', () {
+    final calls = <MethodCall>[];
+
+    setUp(() {
+      calls.clear();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannel.channel, (call) async {
+            calls.add(call);
+            return call.method == 'matchFrameRate' ? true : null;
+          });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannel.channel, null);
+    });
+
+    test('the stream frame rate is passed to the host', () async {
+      expect(await SystemChannel.matchFrameRate(50), isTrue);
+      expect(calls.single.method, 'matchFrameRate');
+      expect(calls.single.arguments, {'fps': 50.0});
+    });
+
+    test('ending playback hands the refresh rate back', () async {
+      await SystemChannel.clearFrameRate();
+      expect(calls.single.method, 'clearFrameRate');
+    });
+
+    test('a host without mode switching is not an error', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannel.channel, (call) async {
+            throw MissingPluginException();
+          });
+      expect(await SystemChannel.matchFrameRate(50), isFalse);
+    });
+
+    test('nothing is sent on platforms without the host', () async {
+      SystemChannel.isSupported = () => false;
+      expect(await SystemChannel.matchFrameRate(50), isFalse);
+      await SystemChannel.clearFrameRate();
+      expect(await SystemChannel.updateFilePath(), isNull);
+      expect(await SystemChannel.installUpdate('/tmp/x.apk'), isFalse);
+      expect(calls, isEmpty);
+    });
+  });
+}

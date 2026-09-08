@@ -10,10 +10,56 @@ class XtreamException implements Exception {
   String toString() => message;
 }
 
+/// The provider login, kept so that a series can be expanded into episodes
+/// long after the import that listed it.
+class XtreamAccount {
+  const XtreamAccount({
+    required this.server,
+    required this.username,
+    required this.password,
+  });
+
+  /// A normalised server root, as produced by [xtreamServerUri].
+  final String server;
+  final String username;
+  final String password;
+
+  Uri get base => Uri.parse(server);
+
+  Map<String, dynamic> toJson() => {
+    'server': server,
+    'username': username,
+    'password': password,
+  };
+
+  static XtreamAccount? fromJson(Map<String, dynamic> json) {
+    final server = json['server'] as String?;
+    final username = json['username'] as String?;
+    final password = json['password'] as String?;
+    if (server == null || username == null || password == null) return null;
+    if (networkUri(server) == null) return null;
+    return XtreamAccount(
+      server: server,
+      username: username,
+      password: password,
+    );
+  }
+}
+
 class XtreamImport {
-  const XtreamImport({required this.channels, required this.sourceName});
+  const XtreamImport({
+    required this.channels,
+    required this.sourceName,
+    this.account,
+  });
   final List<Channel> channels;
   final String sourceName;
+
+  /// Absent when a test or caller supplies channels without a live login.
+  final XtreamAccount? account;
+
+  int countOf(MediaKind kind) =>
+      channels.where((channel) => channel.kind == kind).length;
 }
 
 typedef XtreamLoader =
@@ -22,6 +68,83 @@ typedef XtreamLoader =
       required String username,
       required String password,
     });
+
+/// Expands one series into its playable episodes.
+typedef SeriesLoader =
+    Future<List<Channel>> Function(XtreamAccount account, String seriesId);
+
+/// Fetches the provider's description of a film or series.
+typedef InfoLoader =
+    Future<MediaInfo> Function(XtreamAccount account, Channel channel);
+
+/// What a provider says about a film or series. Every field is optional:
+/// panels vary widely in what they fill in.
+class MediaInfo {
+  const MediaInfo({
+    this.plot,
+    this.genre,
+    this.cast,
+    this.director,
+    this.released,
+    this.rating,
+    this.duration,
+    this.cover,
+  });
+
+  final String? plot;
+  final String? genre;
+  final String? cast;
+  final String? director;
+  final String? released;
+  final String? rating;
+  final String? duration;
+  final String? cover;
+
+  bool get isEmpty =>
+      plot == null &&
+      genre == null &&
+      cast == null &&
+      director == null &&
+      released == null &&
+      rating == null &&
+      duration == null;
+
+  /// Reads the assorted key spellings different panels use.
+  static MediaInfo fromJson(Object? value, {Uri? base}) {
+    if (value is! Map) return const MediaInfo();
+    String? read(List<String> keys) {
+      for (final key in keys) {
+        final raw = value[key];
+        if (raw == null) continue;
+        // Some panels return lists for cast and genre.
+        final text = raw is List ? raw.join(', ') : raw.toString();
+        final trimmed = text.trim();
+        if (trimmed.isNotEmpty && trimmed != '0' && trimmed != 'null') {
+          return trimmed;
+        }
+      }
+      return null;
+    }
+
+    final cover = read(['movie_image', 'cover_big', 'cover', 'backdrop_path']);
+    return MediaInfo(
+      plot: read(['plot', 'description', 'overview']),
+      genre: read(['genre', 'genres']),
+      cast: read(['cast', 'actors']),
+      director: read(['director']),
+      released: read([
+        'releasedate',
+        'releaseDate',
+        'release_date',
+        'year',
+        'air_date',
+      ]),
+      rating: read(['rating', 'rating_5based', 'vote_average']),
+      duration: read(['duration', 'episode_run_time', 'runtime']),
+      cover: cover == null ? null : networkUri(cover, base: base)?.toString(),
+    );
+  }
+}
 
 /// Accept a server root or an API URL, without retaining pasted query secrets.
 Uri xtreamServerUri(String value) {
@@ -58,7 +181,50 @@ class XtreamApi {
   final Duration timeout;
   final int maxResponseBytes;
 
-  Future<XtreamImport> importLive({
+  /// Container extensions are pasted into a URL path, so only plain
+  /// alphanumeric suffixes from the provider are trusted.
+  static final _extensionPattern = RegExp(r'^[A-Za-z0-9]{1,5}$');
+  static final _idPattern = RegExp(r'^\d+$');
+
+  List<String> _prefix(Uri base) =>
+      base.pathSegments.where((part) => part.isNotEmpty).toList();
+
+  Uri _apiUri(
+    XtreamAccount account, [
+    String? action,
+    Map<String, String> extra = const {},
+  ]) {
+    final base = account.base;
+    return base.replace(
+      pathSegments: [..._prefix(base), 'player_api.php'],
+      queryParameters: {
+        'username': account.username,
+        'password': account.password,
+        'action': ?action,
+        ...extra,
+      },
+    );
+  }
+
+  Uri _streamUri(XtreamAccount account, String folder, String file) {
+    final base = account.base;
+    return base.replace(
+      pathSegments: [
+        ..._prefix(base),
+        folder,
+        account.username,
+        account.password,
+        file,
+      ],
+    );
+  }
+
+  /// Signs in, then imports live channels, movies and series in one pass.
+  ///
+  /// Live channels decide whether the login succeeded. Movies and series are
+  /// optional: a provider that offers neither, or errors on those endpoints,
+  /// still yields a usable live import.
+  Future<XtreamImport> importCatalogue({
     required String server,
     required String username,
     required String password,
@@ -68,31 +234,14 @@ class XtreamApi {
     if (user.isEmpty || password.isEmpty) {
       throw const XtreamException('Enter your username and password.');
     }
-    final prefix = base.pathSegments.where((part) => part.isNotEmpty).toList();
-    Uri apiUri([String? action]) => base.replace(
-      pathSegments: [...prefix, 'player_api.php'],
-      queryParameters: {
-        'username': user,
-        'password': password,
-        'action': ?action,
-      },
+    final account = XtreamAccount(
+      server: base.toString(),
+      username: user,
+      password: password,
     );
 
     try {
-      final account = await _get(apiUri());
-      final info = account is Map ? account['user_info'] : null;
-      if (info is! Map ||
-          !const ['1', 'true'].contains(info['auth'].toString())) {
-        throw const XtreamException(
-          'Login failed. Check your server, username and password.',
-        );
-      }
-      final status = info['status']?.toString().trim().toLowerCase();
-      if (status != null && status.isNotEmpty && status != 'active') {
-        throw const XtreamException(
-          'This account is expired or inactive. Contact your provider.',
-        );
-      }
+      final info = await _authenticate(account);
       final rawFormats = info['allowed_output_formats'];
       final formats = rawFormats is List
           ? rawFormats.map((item) => item.toString().toLowerCase()).toSet()
@@ -108,58 +257,36 @@ class XtreamApi {
         );
       }
 
-      final responses = await Future.wait([
-        _get(apiUri('get_live_categories')),
-        _get(apiUri('get_live_streams')),
+      final live = await Future.wait([
+        _get(_apiUri(account, 'get_live_categories')),
+        _get(_apiUri(account, 'get_live_streams')),
       ]);
-      final categories = <String, String>{};
-      for (final item in _list(responses[0])) {
-        if (item is! Map) continue;
-        final id = item['category_id']?.toString();
-        final name = item['category_name']?.toString().trim() ?? '';
-        if (id != null && name.isNotEmpty) categories[id] = name;
-      }
-      final channels = <Channel>[];
-      final seen = <String>{};
-      for (final item in _list(responses[1])) {
-        if (item is! Map) continue;
-        final id = item['stream_id']?.toString() ?? '';
-        if (!RegExp(r'^\d+$').hasMatch(id) ||
-            int.tryParse(id) == 0 ||
-            !seen.add(id)) {
-          continue;
-        }
-        final name = item['name']?.toString().trim() ?? '';
-        final icon = item['stream_icon']?.toString().trim() ?? '';
-        channels.add(
-          Channel(
-            name: name.isEmpty ? 'Channel $id' : name,
-            url: base
-                .replace(
-                  pathSegments: [
-                    ...prefix,
-                    'live',
-                    user,
-                    password,
-                    '$id.$extension',
-                  ],
-                )
-                .toString(),
-            group: categories[item['category_id']?.toString()] ?? 'General',
-            logo: icon.isEmpty
-                ? null
-                : networkUri(icon, base: base)?.toString(),
-          ),
-        );
-      }
+      final channels = [
+        ..._liveChannels(account, live[0], live[1], extension),
+        ...await _optionalSection(() async {
+          final vod = await Future.wait([
+            _get(_apiUri(account, 'get_vod_categories')),
+            _get(_apiUri(account, 'get_vod_streams')),
+          ]);
+          return _movieChannels(account, vod[0], vod[1]);
+        }),
+        ...await _optionalSection(() async {
+          final series = await Future.wait([
+            _get(_apiUri(account, 'get_series_categories')),
+            _get(_apiUri(account, 'get_series')),
+          ]);
+          return _seriesChannels(account, series[0], series[1]);
+        }),
+      ];
       if (channels.isEmpty) {
         throw const XtreamException(
-          'Login succeeded, but this account has no available live channels.',
+          'Login succeeded, but this account has no available channels.',
         );
       }
       return XtreamImport(
         channels: channels,
         sourceName: base.hasPort ? '${base.host}:${base.port}' : base.host,
+        account: account,
       );
     } on XtreamException {
       rethrow;
@@ -173,6 +300,257 @@ class XtreamApi {
         'Unable to connect to the provider. Check the server URL and your connection.',
       );
     }
+  }
+
+  /// The seasons and episodes of one series, fetched when it is opened.
+  ///
+  /// Episodes are returned in season and episode order, grouped by season.
+  Future<List<Channel>> seriesEpisodes(
+    XtreamAccount account,
+    String seriesId,
+  ) async {
+    if (!_idPattern.hasMatch(seriesId)) {
+      throw const XtreamException('This series cannot be opened.');
+    }
+    try {
+      final data = await _get(
+        _apiUri(account, 'get_series_info', {'series_id': seriesId}),
+      );
+      final raw = data is Map ? data['episodes'] : null;
+      final groups = raw is Map
+          ? raw.values
+          : raw is List
+          ? raw
+          : const [];
+      final episodes = <_Episode>[];
+      for (final group in groups) {
+        if (group is! List) continue;
+        for (final item in group) {
+          final episode = _episode(account, item);
+          if (episode != null) episodes.add(episode);
+        }
+      }
+      if (episodes.isEmpty) {
+        throw const XtreamException(
+          'This series has no episodes available to play.',
+        );
+      }
+      episodes.sort((a, b) {
+        final bySeason = a.season.compareTo(b.season);
+        return bySeason != 0 ? bySeason : a.number.compareTo(b.number);
+      });
+      return [for (final episode in episodes) episode.channel];
+    } on XtreamException {
+      rethrow;
+    } on TimeoutException {
+      throw const XtreamException(
+        'The server took too long to respond. Please try again.',
+      );
+    } catch (_) {
+      throw const XtreamException(
+        'Unable to load this series. Check your connection and try again.',
+      );
+    }
+  }
+
+  /// What the provider knows about a film or series: plot, cast, year and so
+  /// on. Returns an empty [MediaInfo] when the item carries no provider id,
+  /// as M3U channels and older saved libraries do.
+  Future<MediaInfo> mediaInfo(XtreamAccount account, Channel channel) async {
+    final (action, parameter, id) = channel.kind == MediaKind.series
+        ? ('get_series_info', 'series_id', channel.seriesId)
+        : ('get_vod_info', 'vod_id', channel.streamId);
+    if (id == null || !_idPattern.hasMatch(id)) return const MediaInfo();
+    try {
+      final data = await _get(_apiUri(account, action, {parameter: id}));
+      return MediaInfo.fromJson(
+        data is Map ? data['info'] : null,
+        base: account.base,
+      );
+    } on XtreamException {
+      rethrow;
+    } on TimeoutException {
+      throw const XtreamException(
+        'The server took too long to respond. Please try again.',
+      );
+    } catch (_) {
+      throw const XtreamException(
+        'Unable to load details. Check your connection and try again.',
+      );
+    }
+  }
+
+  Future<Map<dynamic, dynamic>> _authenticate(XtreamAccount account) async {
+    final response = await _get(_apiUri(account));
+    final info = response is Map ? response['user_info'] : null;
+    if (info is! Map || !const ['1', 'true'].contains(info['auth'].toString())) {
+      throw const XtreamException(
+        'Login failed. Check your server, username and password.',
+      );
+    }
+    final status = info['status']?.toString().trim().toLowerCase();
+    if (status != null && status.isNotEmpty && status != 'active') {
+      throw const XtreamException(
+        'This account is expired or inactive. Contact your provider.',
+      );
+    }
+    return info;
+  }
+
+  Future<List<Channel>> _optionalSection(
+    Future<List<Channel>> Function() build,
+  ) async {
+    try {
+      return await build();
+    } catch (_) {
+      // Providers without a movie or series catalogue answer these endpoints
+      // with errors or junk. Neither should fail a working live import.
+      return const [];
+    }
+  }
+
+  Map<String, String> _categories(dynamic response) {
+    final categories = <String, String>{};
+    for (final item in _list(response)) {
+      if (item is! Map) continue;
+      final id = item['category_id']?.toString();
+      final name = item['category_name']?.toString().trim() ?? '';
+      if (id != null && name.isNotEmpty) categories[id] = name;
+    }
+    return categories;
+  }
+
+  String? _logo(XtreamAccount account, dynamic value) {
+    final icon = value?.toString().trim() ?? '';
+    return icon.isEmpty ? null : networkUri(icon, base: account.base)?.toString();
+  }
+
+  List<Channel> _liveChannels(
+    XtreamAccount account,
+    dynamic categoryResponse,
+    dynamic streamResponse,
+    String extension,
+  ) {
+    final categories = _categories(categoryResponse);
+    final channels = <Channel>[];
+    final seen = <String>{};
+    for (final item in _list(streamResponse)) {
+      if (item is! Map) continue;
+      final id = item['stream_id']?.toString() ?? '';
+      if (!_idPattern.hasMatch(id) || int.tryParse(id) == 0 || !seen.add(id)) {
+        continue;
+      }
+      final name = item['name']?.toString().trim() ?? '';
+      channels.add(
+        Channel(
+          name: name.isEmpty ? 'Channel $id' : name,
+          url: _streamUri(account, 'live', '$id.$extension').toString(),
+          group: categories[item['category_id']?.toString()] ?? 'General',
+          logo: _logo(account, item['stream_icon']),
+        ),
+      );
+    }
+    return channels;
+  }
+
+  List<Channel> _movieChannels(
+    XtreamAccount account,
+    dynamic categoryResponse,
+    dynamic streamResponse,
+  ) {
+    final categories = _categories(categoryResponse);
+    // Providers report when each film reached their catalogue, so newest
+    // additions can lead the list. The provider's own position is kept as a
+    // tie-break, since Dart's sort is not stable.
+    final dated = <(int added, int position, Channel channel)>[];
+    final seen = <String>{};
+    for (final item in _list(streamResponse)) {
+      if (item is! Map) continue;
+      final id = item['stream_id']?.toString() ?? '';
+      if (!_idPattern.hasMatch(id) || int.tryParse(id) == 0 || !seen.add(id)) {
+        continue;
+      }
+      final raw = item['container_extension']?.toString().trim() ?? '';
+      final extension = _extensionPattern.hasMatch(raw) ? raw : 'mp4';
+      final name = item['name']?.toString().trim() ?? '';
+      final added = int.tryParse(item['added']?.toString() ?? '') ?? 0;
+      dated.add((
+        added,
+        dated.length,
+        Channel(
+          name: name.isEmpty ? 'Film $id' : name,
+          url: _streamUri(account, 'movie', '$id.$extension').toString(),
+          group: categories[item['category_id']?.toString()] ?? 'General',
+          logo: _logo(account, item['stream_icon'] ?? item['cover']),
+          kind: MediaKind.movie,
+          streamId: id,
+        ),
+      ));
+    }
+    // Newest first. Films with no date sort last, keeping provider order.
+    dated.sort((a, b) {
+      final byDate = b.$1.compareTo(a.$1);
+      return byDate != 0 ? byDate : a.$2.compareTo(b.$2);
+    });
+    return [for (final (_, _, channel) in dated) channel];
+  }
+
+  List<Channel> _seriesChannels(
+    XtreamAccount account,
+    dynamic categoryResponse,
+    dynamic seriesResponse,
+  ) {
+    final categories = _categories(categoryResponse);
+    final channels = <Channel>[];
+    final seen = <String>{};
+    for (final item in _list(seriesResponse)) {
+      if (item is! Map) continue;
+      final id = item['series_id']?.toString() ?? '';
+      if (!_idPattern.hasMatch(id) || int.tryParse(id) == 0 || !seen.add(id)) {
+        continue;
+      }
+      final name = item['name']?.toString().trim() ?? '';
+      channels.add(
+        Channel(
+          // A series is a folder, not a stream. This URL identifies it for
+          // favourites and storage; episodes carry the playable URLs.
+          name: name.isEmpty ? 'Series $id' : name,
+          url: _streamUri(account, 'series', id).toString(),
+          group: categories[item['category_id']?.toString()] ?? 'General',
+          logo: _logo(account, item['cover'] ?? item['stream_icon']),
+          kind: MediaKind.series,
+          seriesId: id,
+        ),
+      );
+    }
+    return channels;
+  }
+
+  _Episode? _episode(XtreamAccount account, dynamic item) {
+    if (item is! Map) return null;
+    final id = item['id']?.toString() ?? '';
+    if (!_idPattern.hasMatch(id) || int.tryParse(id) == 0) return null;
+    final raw = item['container_extension']?.toString().trim() ?? '';
+    final extension = _extensionPattern.hasMatch(raw) ? raw : 'mp4';
+    final season = int.tryParse(item['season']?.toString() ?? '') ?? 0;
+    final number = int.tryParse(item['episode_num']?.toString() ?? '') ?? 0;
+    final title = item['title']?.toString().trim() ?? '';
+    final info = item['info'];
+    return _Episode(
+      season: season,
+      number: number,
+      channel: Channel(
+        name: title.isEmpty
+            ? 'Episode ${number == 0 ? id : number}'
+            : number == 0
+            ? title
+            : '$number. $title',
+        url: _streamUri(account, 'series', '$id.$extension').toString(),
+        group: season == 0 ? 'Episodes' : 'Season $season',
+        logo: _logo(account, info is Map ? info['movie_image'] : null),
+        kind: MediaKind.movie,
+      ),
+    );
   }
 
   List<dynamic> _list(dynamic value) {
@@ -207,8 +585,12 @@ class XtreamApi {
       bytes.addAll(chunk);
     }
     try {
+      final text = utf8.decode(bytes);
+      // Strip a leading byte order mark, which jsonDecode rejects.
       return jsonDecode(
-        utf8.decode(bytes).replaceFirst(RegExp(r'^\uFEFF'), ''),
+        text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF
+            ? text.substring(1)
+            : text,
       );
     } on FormatException {
       throw const XtreamException(
@@ -216,4 +598,15 @@ class XtreamApi {
       );
     }
   })().timeout(timeout);
+}
+
+class _Episode {
+  const _Episode({
+    required this.season,
+    required this.number,
+    required this.channel,
+  });
+  final int season;
+  final int number;
+  final Channel channel;
 }

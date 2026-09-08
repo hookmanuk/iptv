@@ -2,6 +2,45 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'channel.dart';
+import 'xtream_api.dart';
+
+/// How much of an item must be seen before it counts as watched, and so before
+/// a series moves on to the next episode.
+const watchedFraction = 0.9;
+
+/// How far through an item the viewer got.
+class WatchProgress {
+  const WatchProgress({required this.position, required this.duration});
+
+  final Duration position;
+  final Duration duration;
+
+  double get fraction => duration.inMilliseconds <= 0
+      ? 0
+      : (position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0);
+
+  bool get watched => fraction >= watchedFraction;
+
+  /// True once enough has been seen to be worth offering to resume, but not so
+  /// much that the item counts as finished.
+  bool get resumable => fraction > 0.02 && !watched;
+
+  Map<String, dynamic> toJson() => {
+    'position': position.inMilliseconds,
+    'duration': duration.inMilliseconds,
+  };
+
+  static WatchProgress? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final position = (value['position'] as num?)?.toInt();
+    final duration = (value['duration'] as num?)?.toInt();
+    if (position == null || duration == null || duration <= 0) return null;
+    return WatchProgress(
+      position: Duration(milliseconds: position.clamp(0, duration)),
+      duration: Duration(milliseconds: duration),
+    );
+  }
+}
 
 class Library extends ChangeNotifier {
   Library(this.preferences) {
@@ -22,6 +61,30 @@ class Library extends ChangeNotifier {
         _setFavorites((json['favorites'] as List).cast<String>());
         sourceName = json['sourceName'] as String? ?? 'My playlist';
       }
+      final savedAccount = preferences.getString('xtream.account');
+      if (savedAccount != null) {
+        account = XtreamAccount.fromJson(
+          jsonDecode(savedAccount) as Map<String, dynamic>,
+        );
+      }
+      final savedProgress = preferences.getString('progress.v1');
+      if (savedProgress != null) {
+        final json = jsonDecode(savedProgress) as Map<String, dynamic>;
+        for (final entry in json.entries) {
+          final progress = WatchProgress.fromJson(entry.value);
+          if (progress != null) _progress[entry.key] = progress;
+        }
+      }
+      final savedSeries = preferences.getString('series.v1');
+      if (savedSeries != null) {
+        final json = jsonDecode(savedSeries) as Map<String, dynamic>;
+        for (final entry in json.entries) {
+          final episodes = entry.value;
+          if (episodes is List) {
+            _seriesEpisodes[entry.key] = episodes.cast<String>();
+          }
+        }
+      }
     } catch (_) {
       loadError =
           'The saved playlist could not be restored. Please import it again.';
@@ -31,6 +94,10 @@ class Library extends ChangeNotifier {
   final SharedPreferences preferences;
   List<Channel> channels = [];
 
+  /// The Xtream login the current library came from, kept so a series can be
+  /// expanded into episodes later. Null for M3U and direct-stream libraries.
+  XtreamAccount? account;
+
   /// Favourite channel URLs, in the order the home screen shows them.
   List<String> favorites = [];
   Set<String> _favoriteUrls = {};
@@ -38,7 +105,164 @@ class Library extends ChangeNotifier {
   String? loadError;
   Future<void> _pending = Future.value();
 
+  /// Watch progress by URL. Kept under its own preferences key so that saving
+  /// it every few seconds during playback does not re-encode the whole
+  /// channel list.
+  final Map<String, WatchProgress> _progress = {};
+  Future<void> _pendingProgress = Future.value();
+
+  /// The episode URLs of each series that has been opened, so the home screen
+  /// can show a watched count for it.
+  final Map<String, List<String>> _seriesEpisodes = {};
+  Future<void> _pendingSeries = Future.value();
+
+  /// Both caches are capped so a long-running library cannot grow without
+  /// bound; the least recently touched entries go first.
+  static const _maxProgressEntries = 500;
+  static const _maxSeriesRemembered = 200;
+
+  WatchProgress? progressFor(String url) => _progress[url];
+
+  bool isWatched(String url) => _progress[url]?.watched ?? false;
+
+  /// Where to resume [url], or null to start from the beginning.
+  Duration? resumePoint(String url) {
+    final progress = _progress[url];
+    return progress != null && progress.resumable ? progress.position : null;
+  }
+
+  /// Records playback position. Live streams report no duration and are
+  /// skipped, since there is nothing to be part-way through.
+  Future<void> recordProgress(
+    String url,
+    Duration position,
+    Duration duration,
+  ) {
+    if (duration <= Duration.zero) return Future.value();
+    return _setProgress(
+      url,
+      WatchProgress(position: position, duration: duration),
+    );
+  }
+
+  /// Marks several items at once, for "mark all up to here".
+  Future<void> markManyWatched(Iterable<String> urls) {
+    for (final url in urls) {
+      final duration = _progress[url]?.duration ?? const Duration(seconds: 1);
+      _progress
+        ..remove(url)
+        ..[url] = WatchProgress(position: duration, duration: duration);
+    }
+    while (_progress.length > _maxProgressEntries) {
+      _progress.remove(_progress.keys.first);
+    }
+    notifyListeners();
+    return _saveProgress();
+  }
+
+  Future<void> markWatched(String url) {
+    final existing = _progress[url];
+    // Without a known duration a nominal one still yields a full fraction.
+    final duration = existing?.duration ?? const Duration(seconds: 1);
+    return _setProgress(
+      url,
+      WatchProgress(position: duration, duration: duration),
+      notify: true,
+    );
+  }
+
+  /// Remembers which episodes a series has, so the home screen can show how
+  /// far through it the viewer is without asking the provider again. Only
+  /// series that have been opened at least once are known.
+  Future<void> rememberSeriesEpisodes(
+    String seriesUrl,
+    List<Channel> episodes,
+  ) {
+    _seriesEpisodes
+      ..remove(seriesUrl)
+      ..[seriesUrl] = [for (final episode in episodes) episode.url];
+    while (_seriesEpisodes.length > _maxSeriesRemembered) {
+      _seriesEpisodes.remove(_seriesEpisodes.keys.first);
+    }
+    return _saveSeriesEpisodes();
+  }
+
+  /// How many of a series' episodes are watched, as watched and total, or null
+  /// for a series whose episodes have never been listed.
+  (int watched, int total)? seriesWatchCount(String seriesUrl) {
+    final episodes = _seriesEpisodes[seriesUrl];
+    if (episodes == null || episodes.isEmpty) return null;
+    return (episodes.where(isWatched).length, episodes.length);
+  }
+
+  Future<void> _saveSeriesEpisodes() {
+    final payload = jsonEncode(_seriesEpisodes);
+    final operation = _pendingSeries.then((_) async {
+      if (!await preferences.setString('series.v1', payload)) {
+        throw StateError('Could not save series episodes.');
+      }
+    });
+    _pendingSeries = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  /// Which episode to offer next: the last one started if it is unfinished,
+  /// otherwise the one after it. Falls back to the first episode.
+  int resumeIndex(List<Channel> episodes) {
+    var last = -1;
+    for (var index = 0; index < episodes.length; index++) {
+      if (_progress.containsKey(episodes[index].url)) last = index;
+    }
+    if (last < 0) return 0;
+    if (!_progress[episodes[last].url]!.watched) return last;
+    return last + 1 < episodes.length ? last + 1 : last;
+  }
+
+  Future<void> markUnwatched(String url) {
+    if (_progress.remove(url) == null) return Future.value();
+    notifyListeners();
+    return _saveProgress();
+  }
+
+  /// [notify] is left off for the steady stream of position updates during
+  /// playback, which nothing on screen is showing at the time.
+  Future<void> _setProgress(
+    String url,
+    WatchProgress progress, {
+    bool notify = false,
+  }) {
+    // Re-inserting keeps the map ordered by how recently each item was seen,
+    // so the oldest entries are the ones dropped.
+    _progress
+      ..remove(url)
+      ..[url] = progress;
+    while (_progress.length > _maxProgressEntries) {
+      _progress.remove(_progress.keys.first);
+    }
+    if (notify) notifyListeners();
+    return _saveProgress();
+  }
+
+  Future<void> _saveProgress() {
+    final payload = jsonEncode({
+      for (final entry in _progress.entries) entry.key: entry.value.toJson(),
+    });
+    final operation = _pendingProgress.then((_) async {
+      if (!await preferences.setString('progress.v1', payload)) {
+        throw StateError('Could not save watch progress.');
+      }
+    });
+    _pendingProgress = operation.catchError((Object _) {});
+    return operation;
+  }
+
   bool isFavorite(String url) => _favoriteUrls.contains(url);
+
+  List<Channel> channelsOfKind(MediaKind kind) =>
+      channels.where((channel) => channel.kind == kind).toList();
+
+  int countOfKind(MediaKind kind) =>
+      channels.where((channel) => channel.kind == kind).length;
 
   /// The favourite channels in display order, skipping any that the current
   /// playlist no longer contains.
@@ -58,9 +282,17 @@ class Library extends ChangeNotifier {
     }
   }
 
-  Future<void> replace(List<Channel> imported, String name) {
+  /// Replaces the library. Passing [account] records the Xtream login it came
+  /// from; passing null clears any stored login, so an M3U import does not
+  /// leave the previous provider's credentials behind.
+  Future<void> replace(
+    List<Channel> imported,
+    String name, {
+    XtreamAccount? account,
+  }) {
     channels = imported;
     sourceName = name;
+    this.account = account;
     final kept = imported.map((channel) => channel.url).toSet();
     _setFavorites(favorites.where(kept.contains));
     return _save();
@@ -103,11 +335,19 @@ class Library extends ChangeNotifier {
       'favorites': favorites,
       'sourceName': sourceName,
     });
+    final savedAccount = account;
     notifyListeners();
     final operation = _pending.then((_) async {
       if (!await preferences.setString('library.v1', payload)) {
         throw StateError('Could not save the library.');
       }
+      final stored = savedAccount == null
+          ? await preferences.remove('xtream.account')
+          : await preferences.setString(
+              'xtream.account',
+              jsonEncode(savedAccount.toJson()),
+            );
+      if (!stored) throw StateError('Could not save the login.');
     });
     _pending = operation.catchError((Object _) {});
     return operation;

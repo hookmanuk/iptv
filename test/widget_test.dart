@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
+import 'package:iptv/remote_search_field.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -21,7 +23,7 @@ void main() {
       const Size(1280, 800),
     ]) {
       await tester.binding.setSurfaceSize(size);
-      await tester.pumpWidget(TunerApp(library: store));
+      await tester.pumpWidget(IptvApp(library: store));
       expect(find.text('Add playlist URL'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
@@ -39,7 +41,7 @@ void main() {
     await store.toggleFavorite(
       const Channel(name: 'News', url: 'https://example.com/news'),
     );
-    await tester.pumpWidget(TunerApp(library: store));
+    await tester.pumpWidget(IptvApp(library: store));
     await tester.pump();
 
     expect(find.text('FAVOURITES'), findsOneWidget);
@@ -49,16 +51,16 @@ void main() {
     );
     // The unfavourited channel is only in the hidden browser.
     expect(find.text('Cinema'), findsNothing);
-    expect(find.text('ALL CHANNELS'), findsNothing);
+    expect(find.byKey(const Key('kind-switch')), findsNothing);
 
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
-    expect(find.text('ALL CHANNELS'), findsOneWidget);
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
     expect(find.text('Cinema'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('browser-hide')));
     await tester.pumpAndSettle();
-    expect(find.text('ALL CHANNELS'), findsNothing);
+    expect(find.byKey(const Key('kind-switch')), findsNothing);
   });
 
   testWidgets('the first favourite holds focus on arrival', (tester) async {
@@ -70,7 +72,7 @@ void main() {
     for (final url in ['https://example.com/news', 'https://example.com/sport']) {
       await store.toggleFavorite(Channel(name: url, url: url));
     }
-    await tester.pumpWidget(TunerApp(library: store));
+    await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
     final first = find.byKey(
@@ -86,13 +88,13 @@ void main() {
     await store.replace(const [
       Channel(name: 'News', url: 'https://example.com/news'),
     ], 'Playlist');
-    await tester.pumpWidget(TunerApp(library: store));
+    await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
     expect(find.text('Pin the channels you watch most'), findsOneWidget);
     await tester.tap(find.byKey(const Key('browse-all-empty')));
     await tester.pumpAndSettle();
-    expect(find.text('ALL CHANNELS'), findsOneWidget);
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
 
     // Starring a channel promotes it to the home view.
     await tester.tap(find.byTooltip('Add favourite'));
@@ -120,7 +122,7 @@ void main() {
     );
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(TunerApp(library: store));
+    await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
     final favorite = find.byKey(
@@ -147,7 +149,7 @@ void main() {
     ], 'Playlist');
     await tester.binding.setSurfaceSize(const Size(640, 360));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(TunerApp(library: store));
+    await tester.pumpWidget(IptvApp(library: store));
     expect(tester.takeException(), isNull);
 
     await tester.tap(find.byKey(const Key('browser-toggle')));
@@ -182,10 +184,13 @@ void main() {
         group: 'Films',
       ),
     ], 'Test playlist');
-    await tester.pumpWidget(TunerApp(library: store));
+    await tester.pumpWidget(IptvApp(library: store));
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
 
+    // The field has to be opened before it accepts text.
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
     await tester.enterText(find.byType(TextField), 'Cinema');
     await tester.pump();
     expect(find.text('World News'), findsNothing);
@@ -193,18 +198,90 @@ void main() {
       find.byKey(const ValueKey('channel-https://example.com/cinema')),
       findsOneWidget,
     );
+
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), '');
-    await tester.tap(find.text('Favourites'));
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('channel-https://example.com/cinema')),
-      findsOneWidget,
-    );
-    expect(find.text('World News'), findsNothing);
     final restored = Library(store.preferences);
     expect(restored.channels.length, 2);
     expect(restored.favorites, ['https://example.com/cinema']);
+  });
+
+  testWidgets('search does not open the keyboard until it is chosen', (
+    tester,
+  ) async {
+    final store = await library();
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+    ], 'Playlist');
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+
+    // The field's own traversal stop, which sits inside RemoteSearchField.
+    final searchNode = tester
+        .widget<Focus>(
+          find
+              .descendant(
+                of: find.byType(RemoteSearchField),
+                matching: find.byType(Focus),
+              )
+              .first,
+        )
+        .focusNode!;
+
+    searchNode.requestFocus();
+    await tester.pumpAndSettle();
+    // A remote parking on the box must not summon the on-screen keyboard.
+    expect(searchNode.hasPrimaryFocus, isTrue);
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+    // Leaving the text box returns focus to it, not onward to the next control.
+    expect(searchNode.hasPrimaryFocus, isTrue);
+  });
+
+  testWidgets('the title bar controls are reachable from the content', (
+    tester,
+  ) async {
+    final store = await library();
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+    ], 'Playlist');
+    await store.toggleFavorite(
+      const Channel(name: 'News', url: 'https://example.com/news'),
+    );
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+
+    // Focus starts on the first favourite; up has to reach the title bar.
+    expect(
+      Focus.of(
+        tester.element(
+          find.byKey(const ValueKey('favorite-https://example.com/news')),
+        ),
+      ).hasPrimaryFocus,
+      isTrue,
+    );
+    // Moving up walks the header buttons before leaving the body entirely.
+    var reachedTitleBar = false;
+    for (var press = 0; press < 6 && !reachedTitleBar; press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      reachedTitleBar = Focus.of(
+        tester.element(
+          find.descendant(
+            of: find.byKey(const Key('browser-toggle')),
+            matching: find.byType(Icon),
+          ),
+        ),
+      ).hasPrimaryFocus;
+    }
+    expect(reachedTitleBar, isTrue);
   });
 }

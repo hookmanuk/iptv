@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:iptv/channel.dart';
 import 'package:iptv/xtream_api.dart';
 
 void main() {
@@ -29,12 +30,35 @@ void main() {
     {'stream_id': '../bad', 'name': 'Invalid'},
     null,
   ];
-  Future<XtreamImport> load(XtreamApi api) => api.importLive(
+  Future<XtreamImport> load(XtreamApi api) => api.importCatalogue(
     server:
         'https://example.com:8080/panel/player_api.php?old=discard#fragment',
     username: ' user+name ',
     password: 'p/a?ss &word',
   );
+
+  /// Answers the live endpoints from the shared fixtures and lets each test
+  /// decide what the movie and series endpoints return.
+  MockClient catalogue({
+    Object? vod = const [],
+    Object? series = const [],
+    Object? seriesInfo,
+  }) => MockClient((request) async {
+    final action = request.url.queryParameters['action'];
+    return json(
+      switch (action) {
+        null => account,
+        'get_live_categories' => categories,
+        'get_live_streams' => streams,
+        'get_vod_categories' => categories,
+        'get_vod_streams' => vod,
+        'get_series_categories' => categories,
+        'get_series' => series,
+        'get_series_info' => seriesInfo,
+        _ => const <dynamic>[],
+      }!,
+    );
+  });
 
   test('normalizes roots, ports, subpaths and API URLs', () {
     expect(
@@ -73,18 +97,26 @@ void main() {
         final action = request.url.queryParameters['action'];
         actions.add(action);
         return json(
-          action == null
-              ? account
-              : action == 'get_live_categories'
-              ? categories
-              : streams,
+          switch (action) {
+            null => account,
+            'get_live_categories' => categories,
+            'get_live_streams' => streams,
+            _ => const <dynamic>[],
+          },
         );
       });
       final result = await load(XtreamApi(client));
       expect(actions.first, isNull);
       expect(
         actions.skip(1),
-        unorderedEquals(['get_live_categories', 'get_live_streams']),
+        unorderedEquals([
+          'get_live_categories',
+          'get_live_streams',
+          'get_vod_categories',
+          'get_vod_streams',
+          'get_series_categories',
+          'get_series',
+        ]),
       );
       expect(result.sourceName, 'example.com:8080');
       expect(result.channels.length, 2);
@@ -104,22 +136,169 @@ void main() {
     },
   );
 
+  test('imports movies and series alongside live channels', () async {
+    final api = XtreamApi(
+      catalogue(
+        vod: [
+          {
+            'stream_id': 7,
+            'name': 'A Film',
+            'category_id': '3',
+            'container_extension': 'mkv',
+            'stream_icon': '/poster.png',
+          },
+          {'stream_id': 8, 'name': 'No Extension'},
+          {'stream_id': 9, 'name': 'Bad', 'container_extension': '../etc'},
+        ],
+        series: [
+          {'series_id': 12, 'name': 'A Series', 'category_id': '3', 'cover': '/c.png'},
+        ],
+      ),
+    );
+    final result = await load(api);
+    expect(result.countOf(MediaKind.live), 2);
+    expect(result.countOf(MediaKind.movie), 3);
+    expect(result.countOf(MediaKind.series), 1);
+
+    final movies = result.channels
+        .where((channel) => channel.kind == MediaKind.movie)
+        .toList();
+    expect(movies.first.name, 'A Film');
+    expect(movies.first.group, 'News');
+    expect(Uri.parse(movies.first.url).pathSegments, [
+      'panel',
+      'movie',
+      'user+name',
+      'p/a?ss &word',
+      '7.mkv',
+    ]);
+    // A missing or unsafe container extension falls back to a plain one.
+    expect(movies[1].url, endsWith('/8.mp4'));
+    expect(movies[2].url, endsWith('/9.mp4'));
+
+    final series = result.channels.singleWhere(
+      (channel) => channel.kind == MediaKind.series,
+    );
+    expect(series.name, 'A Series');
+    expect(series.seriesId, '12');
+    expect(series.playable, isFalse);
+  });
+
+  test('a provider without movies or series still imports live', () async {
+    final api = XtreamApi(
+      MockClient((request) async {
+        final action = request.url.queryParameters['action'];
+        return switch (action) {
+          null => json(account),
+          'get_live_categories' => json(categories),
+          'get_live_streams' => json(streams),
+          // Panels without VOD answer these with errors or junk.
+          _ => http.Response('<html>Not found</html>', 404),
+        };
+      }),
+    );
+    final result = await load(api);
+    expect(result.countOf(MediaKind.live), 2);
+    expect(result.countOf(MediaKind.movie), 0);
+    expect(result.countOf(MediaKind.series), 0);
+  });
+
+  test('series episodes are grouped by season and ordered', () async {
+    final api = XtreamApi(
+      catalogue(
+        seriesInfo: {
+          'episodes': {
+            '2': [
+              {
+                'id': '30',
+                'title': 'Later',
+                'season': 2,
+                'episode_num': 1,
+                'container_extension': 'mp4',
+              },
+            ],
+            '1': [
+              {
+                'id': '20',
+                'title': 'Second',
+                'season': 1,
+                'episode_num': 2,
+                'container_extension': 'mkv',
+              },
+              {
+                'id': '10',
+                'title': 'First',
+                'season': 1,
+                'episode_num': 1,
+                'container_extension': 'mkv',
+              },
+              {'id': 'bad', 'title': 'Rejected'},
+            ],
+          },
+        },
+      ),
+    );
+    const account = XtreamAccount(
+      server: 'https://example.com:8080/panel/',
+      username: 'user+name',
+      password: 'p/a?ss &word',
+    );
+    final episodes = await api.seriesEpisodes(account, '12');
+    expect(episodes.map((episode) => episode.name), [
+      '1. First',
+      '2. Second',
+      '1. Later',
+    ]);
+    expect(episodes.map((episode) => episode.group), [
+      'Season 1',
+      'Season 1',
+      'Season 2',
+    ]);
+    expect(episodes.every((episode) => episode.kind == MediaKind.movie), isTrue);
+    expect(Uri.parse(episodes.first.url).pathSegments, [
+      'panel',
+      'series',
+      'user+name',
+      'p/a?ss &word',
+      '10.mkv',
+    ]);
+  });
+
+  test('a series with no usable episodes reports a clear error', () async {
+    final api = XtreamApi(catalogue(seriesInfo: {'episodes': <String, dynamic>{}}));
+    const account = XtreamAccount(
+      server: 'https://example.com/',
+      username: 'user',
+      password: 'pass',
+    );
+    await expectLater(
+      api.seriesEpisodes(account, '12'),
+      throwsA(isA<XtreamException>()),
+    );
+    // A non-numeric id never reaches the network.
+    await expectLater(
+      api.seriesEpisodes(account, '../etc'),
+      throwsA(isA<XtreamException>()),
+    );
+  });
+
   test('accepts string auth and HLS-only accounts', () async {
     final api = XtreamApi(
       MockClient((request) async {
         final action = request.url.queryParameters['action'];
         return json(
-          action == null
-              ? {
-                  'user_info': {
-                    'auth': '1',
-                    'status': 'active',
-                    'allowed_output_formats': ['m3u8'],
-                  },
-                }
-              : action == 'get_live_categories'
-              ? {}
-              : streams,
+          switch (action) {
+            null => {
+              'user_info': {
+                'auth': '1',
+                'status': 'active',
+                'allowed_output_formats': ['m3u8'],
+              },
+            },
+            'get_live_categories' => {},
+            'get_live_streams' => streams,
+            _ => const <dynamic>[],
+          },
         );
       }),
     );
@@ -161,11 +340,11 @@ void main() {
           MockClient((request) async {
             final action = request.url.queryParameters['action'];
             return json(
-              action == null
-                  ? account
-                  : action == 'get_live_categories'
-                  ? categories
-                  : response,
+              switch (action) {
+                null => account,
+                'get_live_categories' => categories,
+                _ => response,
+              },
             );
           }),
         );

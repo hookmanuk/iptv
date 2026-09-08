@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'channel.dart';
 
 /// A large touch target with an explicit focus ring for keyboard and TV remotes.
@@ -11,6 +12,13 @@ class ChannelTile extends StatefulWidget {
     required this.onPlay,
     required this.onToggleFavorite,
     this.autofocus = false,
+    this.focusNode,
+    this.favoriteTooltip,
+    this.focusableFavorite = false,
+    this.onMenu,
+    this.progress = 0,
+    this.watched = false,
+    this.badge,
   });
 
   final Channel channel;
@@ -19,6 +27,30 @@ class ChannelTile extends StatefulWidget {
   final VoidCallback onPlay;
   final VoidCallback onToggleFavorite;
   final bool autofocus;
+
+  /// Supplied for the first row so the browser can be given focus when it is
+  /// shown, without waiting for an autofocus that only fires once.
+  final FocusNode? focusNode;
+
+  /// Overrides the star's wording, so an episode can say that the star acts on
+  /// the whole series.
+  final String? favoriteTooltip;
+
+  /// Lets a remote stop on the star. Used where opening the row does something
+  /// other than play — a series, whose row opens its episodes — so that
+  /// favouriting stays reachable without a pointer.
+  final bool focusableFavorite;
+
+  /// Opens the row's menu: the remote's menu button, a long press, or a
+  /// right-click.
+  final VoidCallback? onMenu;
+
+  /// How far through this item the viewer got, 0 when unstarted.
+  final double progress;
+  final bool watched;
+
+  /// A short label such as 'Resume' or 'Next up'.
+  final String? badge;
 
   @override
   State<ChannelTile> createState() => _ChannelTileState();
@@ -44,9 +76,32 @@ class _ChannelTileState extends State<ChannelTile> {
     }
   }
 
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent || widget.onMenu == null) {
+      return KeyEventResult.ignored;
+    }
+    // The menu button on a TV remote, and the context-menu key on a keyboard.
+    if (event.logicalKey == LogicalKeyboardKey.contextMenu ||
+        event.logicalKey == LogicalKeyboardKey.gameButtonY) {
+      widget.onMenu!();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final star = IconButton(
+      tooltip:
+          widget.favoriteTooltip ??
+          (widget.favorite ? 'Remove favourite' : 'Add favourite'),
+      onPressed: widget.onToggleFavorite,
+      icon: Icon(
+        widget.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
+        color: widget.favorite ? colors.primary : Colors.white38,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       child: AnimatedContainer(
@@ -72,85 +127,146 @@ class _ChannelTileState extends State<ChannelTile> {
                 ]
               : null,
         ),
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(11),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            autofocus: widget.autofocus,
-            onFocusChange: _onFocusChange,
-            onTap: widget.onPlay,
+        child: Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _onKey,
+          child: Material(
+            color: Colors.transparent,
             borderRadius: BorderRadius.circular(11),
-            child: ConstrainedBox(
-              key: ValueKey('channel-${widget.channel.url}'),
-              constraints: const BoxConstraints(minHeight: 74),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-                child: Row(
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: SizedBox(
-                        width: 48,
-                        height: 48,
-                        child: widget.channel.logo == null
-                            ? const _ChannelIcon()
-                            : Image.network(
-                                widget.channel.logo!,
-                                fit: BoxFit.contain,
-                                errorBuilder: (_, _, _) => const _ChannelIcon(),
-                              ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.channel.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontWeight: _focused || widget.selected
-                                  ? FontWeight.w700
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            widget.channel.group,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white60),
-                          ),
-                        ],
-                      ),
-                    ),
-                    // Touch users retain a direct favourite action. Excluding it
-                    // from traversal keeps one predictable remote stop per row.
-                    ExcludeFocus(
-                      child: IconButton(
-                        tooltip: widget.favorite
-                            ? 'Remove favourite'
-                            : 'Add favourite',
-                        onPressed: widget.onToggleFavorite,
-                        icon: Icon(
-                          widget.favorite
-                              ? Icons.star_rounded
-                              : Icons.star_outline_rounded,
-                          color: widget.favorite
-                              ? colors.primary
-                              : Colors.white38,
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              autofocus: widget.autofocus,
+              focusNode: widget.focusNode,
+              onFocusChange: _onFocusChange,
+              onTap: widget.onPlay,
+              onLongPress: widget.onMenu,
+              onSecondaryTap: widget.onMenu,
+              borderRadius: BorderRadius.circular(11),
+              child: ConstrainedBox(
+                key: ValueKey('channel-${widget.channel.url}'),
+                constraints: const BoxConstraints(minHeight: 74),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                  child: Row(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: SizedBox(
+                          width: 48,
+                          height: 48,
+                          child: widget.channel.logo == null
+                              ? const _ChannelIcon()
+                              : Image.network(
+                                  widget.channel.logo!,
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (_, _, _) =>
+                                      const _ChannelIcon(),
+                                ),
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    widget.channel.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: _focused || widget.selected
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                                if (widget.badge != null) ...[
+                                  const SizedBox(width: 8),
+                                  _Badge(label: widget.badge!),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 3),
+                            Row(
+                              children: [
+                                if (widget.watched) ...[
+                                  Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 14,
+                                    color: colors.primary,
+                                  ),
+                                  const SizedBox(width: 5),
+                                ],
+                                Flexible(
+                                  child: Text(
+                                    widget.channel.group,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (widget.progress > 0 && !widget.watched)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6, right: 8),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(2),
+                                  child: LinearProgressIndicator(
+                                    value: widget.progress,
+                                    minHeight: 3,
+                                    backgroundColor: Colors.white24,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      // Touch users retain a direct favourite action. It is
+                      // normally excluded from traversal to keep one
+                      // predictable remote stop per row.
+                      if (widget.focusableFavorite)
+                        star
+                      else
+                        ExcludeFocus(child: star),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Badge extends StatelessWidget {
+  const _Badge({required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: colors.primary,
         ),
       ),
     );

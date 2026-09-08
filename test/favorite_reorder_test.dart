@@ -34,17 +34,23 @@ void main() {
   Finder tileFor(String name) =>
       find.byKey(ValueKey('favorite-https://example.com/${name.toLowerCase()}'));
 
-  /// The grid is four columns wide at this size, so up and down move a
-  /// favourite by four places.
+  /// Tiles are sized so this width gives exactly four columns, which is what
+  /// up and down move a favourite by.
   Future<void> pumpHome(WidgetTester tester, Library store) async {
-    await tester.binding.setSurfaceSize(const Size(900, 1000));
+    await tester.binding.setSurfaceSize(const Size(620, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(TunerApp(library: store));
+    await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
   }
 
+  /// Reordering is reached from a tile's menu, which the remote's menu button,
+  /// a long press or a right-click all open.
   Future<void> startReordering(WidgetTester tester) async {
-    await tester.tap(find.byKey(const Key('reorder-toggle')));
+    Focus.of(tester.element(tileFor('News'))).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reorder favourites'));
     await tester.pumpAndSettle();
   }
 
@@ -117,7 +123,8 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.textContaining('Moving News'), findsNothing);
-    expect(find.byKey(const Key('reorder-toggle')), findsOneWidget);
+    // Still in reorder mode, just no longer carrying a tile.
+    expect(find.byKey(const Key('reorder-done')), findsOneWidget);
   });
 
   testWidgets('shift with an arrow key moves a favourite without a mode', (
@@ -155,6 +162,7 @@ void main() {
   ) async {
     final store = await libraryWith(favorites: 3);
     await pumpHome(tester, store);
+    await startReordering(tester);
 
     final gesture = await tester.startGesture(tester.getCenter(tileFor('News')));
     // Hold past the long-press delay before the drag starts.

@@ -50,6 +50,8 @@ class FavoriteTile extends StatefulWidget {
     required this.onDrop,
     required this.onMoveBy,
     required this.onMoveHere,
+    this.onMenu,
+    this.watchCount,
     this.autofocus = false,
   });
 
@@ -76,11 +78,28 @@ class FavoriteTile extends StatefulWidget {
 
   /// Moves the tile at the given position into this tile's place.
   final ValueChanged<int> onMoveHere;
+
+  /// Opens the tile's menu — reorder, remove, watched state. Reached with the
+  /// remote's menu button, a long press, or a right-click.
+  final VoidCallback? onMenu;
+
+  /// For a series, how many episodes are watched out of the total, shown as
+  /// "5/6". Null when the series has never been opened, so its episodes are
+  /// not known.
+  final (int watched, int total)? watchCount;
   final bool autofocus;
 
   @override
   State<FavoriteTile> createState() => _FavoriteTileState();
 }
+
+/// Half-size tiles cannot carry the app's usual 52 px icon buttons, so the
+/// star and the reorder arrows shrink to fit inside one.
+final _compactButton = IconButton.styleFrom(
+  minimumSize: const Size(40, 40),
+  padding: EdgeInsets.zero,
+  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+);
 
 class _FavoriteTileState extends State<FavoriteTile> {
   bool _focused = false;
@@ -154,6 +173,13 @@ class _FavoriteTileState extends State<FavoriteTile> {
       return KeyEventResult.handled;
     }
 
+    if (widget.onMenu != null &&
+        (key == LogicalKeyboardKey.contextMenu ||
+            key == LogicalKeyboardKey.gameButtonY)) {
+      widget.onMenu!();
+      return KeyEventResult.handled;
+    }
+
     if (HardwareKeyboard.instance.isShiftPressed) {
       final delta = _delta(key);
       if (delta != null) {
@@ -168,18 +194,27 @@ class _FavoriteTileState extends State<FavoriteTile> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.all(8),
-      child: DragTarget<int>(
-        onWillAcceptWithDetails: (details) => details.data != widget.index,
-        onAcceptWithDetails: (details) => widget.onMoveHere(details.data),
-        builder: (context, candidate, _) => LongPressDraggable<int>(
-          data: widget.index,
-          delay: const Duration(milliseconds: 250),
-          feedback: _DragFeedback(channel: widget.channel),
-          childWhenDragging: Opacity(opacity: 0.3, child: _tile(colors, false)),
-          child: _tile(colors, candidate.isNotEmpty),
-        ),
-      ),
+      padding: const EdgeInsets.all(4),
+      // Outside reorder mode a long press opens the tile's menu, so dragging
+      // is only armed once reordering has been chosen from it.
+      child: !widget.reordering
+          ? _tile(colors, false)
+          : DragTarget<int>(
+              onWillAcceptWithDetails: (details) =>
+                  details.data != widget.index,
+              onAcceptWithDetails: (details) =>
+                  widget.onMoveHere(details.data),
+              builder: (context, candidate, _) => LongPressDraggable<int>(
+                data: widget.index,
+                delay: const Duration(milliseconds: 250),
+                feedback: _DragFeedback(channel: widget.channel),
+                childWhenDragging: Opacity(
+                  opacity: 0.3,
+                  child: _tile(colors, false),
+                ),
+                child: _tile(colors, candidate.isNotEmpty),
+              ),
+            ),
     );
   }
 
@@ -203,8 +238,8 @@ class _FavoriteTileState extends State<FavoriteTile> {
               : highlighted
               ? const Color(0xFF22352F)
               : const Color(0xFF161D27),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: borderColor, width: 3),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: borderColor, width: 2),
           boxShadow: _focused || widget.moving
               ? [
                   BoxShadow(
@@ -224,7 +259,7 @@ class _FavoriteTileState extends State<FavoriteTile> {
           onKeyEvent: _onKey,
           child: Material(
             color: Colors.transparent,
-            borderRadius: BorderRadius.circular(15),
+            borderRadius: BorderRadius.circular(10),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               autofocus: widget.autofocus,
@@ -235,6 +270,8 @@ class _FavoriteTileState extends State<FavoriteTile> {
                   : widget.reordering
                   ? widget.onPickUp
                   : widget.onPlay,
+              onLongPress: widget.reordering ? null : widget.onMenu,
+              onSecondaryTap: widget.onMenu,
               child: _content(colors),
             ),
           ),
@@ -245,7 +282,7 @@ class _FavoriteTileState extends State<FavoriteTile> {
 
   Widget _content(ColorScheme colors) => Padding(
     key: ValueKey('favorite-${widget.channel.url}'),
-    padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+    padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
     child: Column(
       children: [
         Expanded(
@@ -253,20 +290,22 @@ class _FavoriteTileState extends State<FavoriteTile> {
             children: [
               Positioned.fill(
                 child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: ChannelLogo(channel: widget.channel),
+                  padding: const EdgeInsets.all(6),
+                  child: ChannelLogo(channel: widget.channel, size: 28),
                 ),
               ),
               // Touch and mouse keep a direct favourite action. Excluding it
               // from traversal keeps one predictable remote stop per tile.
               if (!widget.reordering)
                 Positioned(
-                  top: -6,
-                  right: -10,
+                  top: -8,
+                  right: -8,
                   child: ExcludeFocus(
                     child: IconButton(
                       tooltip: 'Remove favourite',
                       onPressed: widget.onToggleFavorite,
+                      style: _compactButton,
+                      iconSize: 18,
                       icon: Icon(Icons.star_rounded, color: colors.primary),
                     ),
                   ),
@@ -277,31 +316,54 @@ class _FavoriteTileState extends State<FavoriteTile> {
                   left: 0,
                   child: Icon(
                     Icons.open_with_rounded,
-                    size: 20,
+                    size: 14,
                     color: colors.secondary,
+                  ),
+                )
+              // A series opens an episode list rather than playing, so the
+              // grid says which kind of thing each tile is.
+              else if (widget.channel.kind != MediaKind.live)
+                Positioned(
+                  bottom: 0,
+                  left: 0,
+                  child: Icon(
+                    widget.channel.kind == MediaKind.series
+                        ? Icons.video_library_rounded
+                        : Icons.movie_rounded,
+                    size: 12,
+                    color: Colors.white54,
                   ),
                 ),
             ],
           ),
         ),
+        // Two lines so a longer channel name wraps rather than being cut off.
         Text(
           widget.channel.name,
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: TextStyle(
+            fontSize: 12,
+            height: 1.15,
             fontWeight: _focused || widget.selected || widget.moving
                 ? FontWeight.w700
                 : FontWeight.w500,
           ),
         ),
-        const SizedBox(height: 2),
         Text(
-          widget.channel.group,
+          switch (widget.watchCount) {
+            (final watched, final total) => '$watched/$total watched',
+            null => widget.channel.group,
+          },
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 12, color: Colors.white60),
+          style: TextStyle(
+            fontSize: 10,
+            height: 1.3,
+            color: widget.watchCount == null ? Colors.white60 : colors.primary,
+          ),
         ),
         if (widget.reordering)
           ExcludeFocus(
@@ -313,11 +375,15 @@ class _FavoriteTileState extends State<FavoriteTile> {
                   onPressed: widget.index == 0
                       ? null
                       : () => widget.onMoveBy(-1),
+                  style: _compactButton,
+                  iconSize: 20,
                   icon: const Icon(Icons.chevron_left_rounded),
                 ),
                 IconButton(
                   tooltip: 'Move ${widget.channel.name} later',
                   onPressed: () => widget.onMoveBy(1),
+                  style: _compactButton,
+                  iconSize: 20,
                   icon: const Icon(Icons.chevron_right_rounded),
                 ),
               ],

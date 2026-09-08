@@ -1,0 +1,216 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:iptv/channel.dart';
+import 'package:iptv/library.dart';
+import 'package:iptv/main.dart';
+import 'package:iptv/xtream_api.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  const account = XtreamAccount(
+    server: 'https://example.com/',
+    username: 'user',
+    password: 'pass',
+  );
+  const catalogue = [
+    Channel(name: 'World News', url: 'https://example.com/live/1.ts'),
+    Channel(
+      name: 'A Film',
+      url: 'https://example.com/movie/7.mkv',
+      group: 'Drama',
+      kind: MediaKind.movie,
+    ),
+    Channel(
+      name: 'A Series',
+      url: 'https://example.com/series/12',
+      group: 'Comedy',
+      kind: MediaKind.series,
+      seriesId: '12',
+    ),
+  ];
+  const episodes = [
+    Channel(
+      name: '1. Pilot',
+      url: 'https://example.com/series/10.mkv',
+      group: 'Season 1',
+      kind: MediaKind.movie,
+    ),
+    Channel(
+      name: '2. Follow up',
+      url: 'https://example.com/series/11.mkv',
+      group: 'Season 1',
+      kind: MediaKind.movie,
+    ),
+  ];
+
+  Future<Library> libraryWith({XtreamAccount? withAccount = account}) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = Library(await SharedPreferences.getInstance());
+    await store.replace(catalogue, 'example.com', account: withAccount);
+    return store;
+  }
+
+  Future<void> openBrowser(WidgetTester tester) async {
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('the browser switches between live, movies and series', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    await tester.pumpWidget(IptvApp(library: store));
+    await openBrowser(tester);
+
+    // The old All/Favourites chips are gone.
+    expect(find.widgetWithText(ChoiceChip, 'Favourites'), findsNothing);
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
+
+    expect(find.text('World News'), findsOneWidget);
+    expect(find.text('A Film'), findsNothing);
+
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    expect(find.text('A Film'), findsOneWidget);
+    expect(find.text('World News'), findsNothing);
+
+    await tester.tap(find.text('Series'));
+    await tester.pumpAndSettle();
+    expect(find.text('A Series'), findsOneWidget);
+    expect(find.text('A Film'), findsNothing);
+  });
+
+  testWidgets('opening a series lists its episodes and plays one', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    var requested = <String>[];
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        seriesLoader: (account, seriesId) async {
+          requested.add(seriesId);
+          return episodes;
+        },
+      ),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('Series'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('A Series'));
+    await tester.pumpAndSettle();
+    expect(requested, ['12']);
+    expect(find.text('1. Pilot'), findsOneWidget);
+    expect(find.text('2 episodes'), findsOneWidget);
+
+    // Back returns to the series list rather than leaving the browser.
+    await tester.tap(find.byKey(const Key('series-back')));
+    await tester.pumpAndSettle();
+    expect(find.text('1. Pilot'), findsNothing);
+    expect(find.text('A Series'), findsOneWidget);
+
+    await tester.tap(find.text('A Series'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('1. Pilot'));
+    await tester.pump();
+    // media_kit has no native player under test, so the video surface throws;
+    // the screen around it still builds. That the episode list gave way to
+    // fullscreen playback is the point here.
+    tester.takeException();
+    expect(
+      find.byKey(const ValueKey('channel-https://example.com/series/10.mkv')),
+      findsNothing,
+    );
+    expect(find.byKey(const Key('kind-switch')), findsNothing);
+    expect(find.byTooltip('Close player'), findsOneWidget);
+  });
+
+  testWidgets('a series without a stored login asks the user to sign in', (
+    tester,
+  ) async {
+    final store = await libraryWith(withAccount: null);
+    await tester.pumpWidget(IptvApp(library: store));
+    await openBrowser(tester);
+    await tester.tap(find.text('Series'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A Series'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Sign in with Xtream Codes'), findsOneWidget);
+  });
+
+  testWidgets('a failed episode load can be retried', (tester) async {
+    final store = await libraryWith();
+    var attempts = 0;
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        seriesLoader: (account, seriesId) async {
+          attempts++;
+          if (attempts == 1) {
+            throw const XtreamException('The provider is unavailable.');
+          }
+          return episodes;
+        },
+      ),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('Series'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('A Series'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('The provider is unavailable.'), findsOneWidget);
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(find.text('1. Pilot'), findsOneWidget);
+  });
+
+  testWidgets('a movie can be favourited and opens from the home grid', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    await tester.pumpWidget(IptvApp(library: store));
+    await openBrowser(tester);
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Add favourite'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-hide')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('favorite-https://example.com/movie/7.mkv')),
+      findsOneWidget,
+    );
+  });
+
+  test('kinds and the stored login survive a restart', () async {
+    final store = await libraryWith();
+    final restored = Library(store.preferences);
+    expect(restored.countOfKind(MediaKind.live), 1);
+    expect(restored.countOfKind(MediaKind.movie), 1);
+    expect(restored.countOfKind(MediaKind.series), 1);
+    expect(restored.account?.username, 'user');
+    expect(restored.channelsOfKind(MediaKind.series).single.seriesId, '12');
+
+    // An M3U import clears the provider login it no longer belongs to.
+    await restored.replace(const [
+      Channel(name: 'Plain', url: 'https://example.com/plain.ts'),
+    ], 'playlist.m3u');
+    expect(Library(store.preferences).account, isNull);
+  });
+
+  test('a library saved before movies existed loads as live channels', () async {
+    SharedPreferences.setMockInitialValues({
+      'library.v1':
+          '{"channels":[{"name":"Old","url":"https://example.com/old.ts",'
+              '"group":"General","logo":null,"headers":{}}],'
+              '"favorites":[],"sourceName":"Old playlist"}',
+    });
+    final store = Library(await SharedPreferences.getInstance());
+    expect(store.loadError, isNull);
+    expect(store.channelsOfKind(MediaKind.live).single.name, 'Old');
+  });
+}
