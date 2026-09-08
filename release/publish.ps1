@@ -6,7 +6,7 @@
     Runs the whole release in one go:
 
       1. Bumps version: in pubspec.yaml and release/version.json together.
-      2. Runs the test suite (skip with -SkipTests).
+      2. Runs the test suite (run with -RunTests).
       3. Builds the release APK.
       4. Uploads the APK, then version.json.
 
@@ -28,11 +28,19 @@
     The "what changed" line shown in the app's Settings screen. Keeps the
     existing note if omitted.
 
-.PARAMETER SkipTests
-    Skips the test run before building.
+.PARAMETER RunTests
+    Runs the test suite before building.
 
 .PARAMETER SkipUpload
     Bumps and builds without publishing. Useful for a dry run.
+
+.PARAMETER TmdbReadAccessToken
+    TMDB API Read Access Token compiled into the app. Defaults to the
+    TMDB_READ_ACCESS_TOKEN environment variable.
+
+.PARAMETER TmdbApiKey
+    Legacy TMDB API key used only when no read access token is supplied.
+    Defaults to the TMDB_API_KEY environment variable.
 
 .EXAMPLE
     .\release\publish.ps1 -Notes "Fixes resume on long series."
@@ -50,9 +58,13 @@ param(
 
     [string]$Notes,
 
-    [switch]$SkipTests,
+    [switch]$RunTests,
 
-    [switch]$SkipUpload
+    [switch]$SkipUpload,
+
+    [string]$TmdbReadAccessToken = $env:TMDB_READ_ACCESS_TOKEN,
+
+    [string]$TmdbApiKey = $env:TMDB_API_KEY
 )
 
 $ErrorActionPreference = 'Stop'
@@ -149,11 +161,18 @@ try {
     Write-Utf8NoBom $manifestPath ($json + "`n")
 
     try {
-        if (-not $SkipTests) {
+        if ($RunTests) {
             # Also checks that the two files above agree with each other.
             Invoke-Step 'Running tests' { flutter test }
         }
-        Invoke-Step 'Building release APK' { flutter build apk --release }
+        $buildArguments = @('build', 'apk', '--release')
+        if ($TmdbReadAccessToken) {
+            $buildArguments += "--dart-define=TMDB_READ_ACCESS_TOKEN=$TmdbReadAccessToken"
+        }
+        elseif ($TmdbApiKey) {
+            $buildArguments += "--dart-define=TMDB_API_KEY=$TmdbApiKey"
+        }
+        Invoke-Step 'Building release APK' { flutter @buildArguments }
     }
     catch {
         Write-Warning 'Rolling the version bump back.'

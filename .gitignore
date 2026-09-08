@@ -47,6 +47,7 @@ app.*.map.json
 # Local credentials and personal playlists
 .env
 .env.*
+/assets/config/tmdb.env
 *.jks
 *.keystore
 key.properties

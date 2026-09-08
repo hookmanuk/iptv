@@ -57,6 +57,20 @@ Up and down move a tile by a whole row. The order is saved as you go; **Done** o
 
 Films and series can be favourited alongside channels, and a small badge marks which tiles are which. A favourited series opens its episode list rather than playing, and its tile shows how far through it you are — `3/6 watched` — for any series you have opened at least once.
 
+### TMDB trending
+
+When TMDB access is configured, the Movies and Series category menu includes **Trending this week**. It follows TMDB's weekly ranking but only shows matching titles already available from the IPTV provider, so every result remains playable.
+
+Put a TMDB API Read Access Token in the ignored local file `assets/config/tmdb.env`; it is read automatically when the app starts:
+
+```dotenv
+TMDB_READ_ACCESS_TOKEN=your-token-here
+```
+
+The file is bundled into release builds but excluded from source control. `TMDB_API_KEY=your-key-here` is also supported when no read access token is supplied. Do not commit either value. A credential bundled into the app can ultimately be extracted, which is appropriate for this personal client but does not make a distributed client-side credential secret. Trending results are fetched once per media type during an app session. Matching ignores case, punctuation, ampersands, and a trailing release year.
+
+Build-time `--dart-define` values remain an optional fallback for CI. `release/publish.ps1` reads them from the `TMDB_READ_ACCESS_TOKEN` or `TMDB_API_KEY` environment variable, or accepts `-TmdbReadAccessToken` and `-TmdbApiKey` parameters. Values in `assets/config/tmdb.env` take precedence.
+
 ## Movies and series
 
 An Xtream login imports live channels, movies and series in one pass. Live channels decide whether the login succeeded — a provider with no movie or series catalogue, or one that errors on those endpoints, still gives a working live import.

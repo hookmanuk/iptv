@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
+import 'package:iptv/tmdb_api.dart';
 import 'package:iptv/xtream_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -126,6 +127,49 @@ void main() {
     expect(find.byTooltip('Close player'), findsOneWidget);
   });
 
+  testWidgets('TMDB trending filters and ranks playable catalogue items', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    await store.add(
+      const Channel(
+        name: 'Second Film (2026)',
+        url: 'https://example.com/movie/8.mkv',
+        group: 'Drama',
+        kind: MediaKind.movie,
+      ),
+    );
+    final requested = <MediaKind>[];
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        trendingLoader: (kind) async {
+          requested.add(kind);
+          return const [
+            TmdbTrendingItem({'second film'}),
+            TmdbTrendingItem({'a film'}),
+            TmdbTrendingItem({'not in the provider'}),
+          ];
+        },
+      ),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All categories'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trending this week').last);
+    await tester.pumpAndSettle();
+
+    expect(requested, [MediaKind.movie]);
+    expect(find.text('Second Film (2026)'), findsOneWidget);
+    expect(find.text('A Film'), findsOneWidget);
+    final second = tester.getTopLeft(find.text('Second Film (2026)')).dy;
+    final first = tester.getTopLeft(find.text('A Film')).dy;
+    expect(second, lessThan(first));
+    expect(find.text('World News'), findsNothing);
+  });
+
   testWidgets('a series without a stored login asks the user to sign in', (
     tester,
   ) async {
@@ -202,15 +246,18 @@ void main() {
     expect(Library(store.preferences).account, isNull);
   });
 
-  test('a library saved before movies existed loads as live channels', () async {
-    SharedPreferences.setMockInitialValues({
-      'library.v1':
-          '{"channels":[{"name":"Old","url":"https://example.com/old.ts",'
-              '"group":"General","logo":null,"headers":{}}],'
-              '"favorites":[],"sourceName":"Old playlist"}',
-    });
-    final store = Library(await SharedPreferences.getInstance());
-    expect(store.loadError, isNull);
-    expect(store.channelsOfKind(MediaKind.live).single.name, 'Old');
-  });
+  test(
+    'a library saved before movies existed loads as live channels',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'library.v1':
+            '{"channels":[{"name":"Old","url":"https://example.com/old.ts",'
+            '"group":"General","logo":null,"headers":{}}],'
+            '"favorites":[],"sourceName":"Old playlist"}',
+      });
+      final store = Library(await SharedPreferences.getInstance());
+      expect(store.loadError, isNull);
+      expect(store.channelsOfKind(MediaKind.live).single.name, 'Old');
+    },
+  );
 }

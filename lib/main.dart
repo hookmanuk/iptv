@@ -15,6 +15,7 @@ import 'media_info_dialog.dart';
 import 'playback.dart';
 import 'remote_search_field.dart';
 import 'settings_screen.dart';
+import 'tmdb_api.dart';
 import 'xtream_api.dart';
 import 'xtream_login_dialog.dart';
 
@@ -22,7 +23,18 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   final preferences = await SharedPreferences.getInstance();
-  runApp(IptvApp(library: Library(preferences)));
+  var tmdbCredentials = const TmdbCredentials();
+  try {
+    tmdbCredentials = TmdbCredentials.fromEnv(
+      await rootBundle.loadString('assets/config/tmdb.env'),
+    );
+  } catch (_) {
+    // The ignored local file is optional; build-time defines remain useful
+    // for automated builds that do not keep a workspace credential file.
+  }
+  runApp(
+    IptvApp(library: Library(preferences), tmdbCredentials: tmdbCredentials),
+  );
 }
 
 /// Everything the video surface needs, gathered so the builder below stays
@@ -57,6 +69,8 @@ class IptvApp extends StatelessWidget {
     this.seriesLoader,
     this.playbackBuilder,
     this.infoLoader,
+    this.trendingLoader,
+    this.tmdbCredentials = const TmdbCredentials(),
     this.updateDownloader,
     this.updateInstaller,
     this.releaseChecker,
@@ -66,6 +80,8 @@ class IptvApp extends StatelessWidget {
   final SeriesLoader? seriesLoader;
   final PlaybackBuilder? playbackBuilder;
   final InfoLoader? infoLoader;
+  final TrendingLoader? trendingLoader;
+  final TmdbCredentials tmdbCredentials;
   final UpdateDownloader? updateDownloader;
   final Future<bool> Function(String path)? updateInstaller;
   final ReleaseChecker? releaseChecker;
@@ -114,6 +130,8 @@ class IptvApp extends StatelessWidget {
       seriesLoader: seriesLoader,
       playbackBuilder: playbackBuilder,
       infoLoader: infoLoader,
+      trendingLoader: trendingLoader,
+      tmdbCredentials: tmdbCredentials,
       updateDownloader: updateDownloader,
       updateInstaller: updateInstaller,
       releaseChecker: releaseChecker,
@@ -129,6 +147,8 @@ class HomeScreen extends StatefulWidget {
     this.seriesLoader,
     this.playbackBuilder,
     this.infoLoader,
+    this.trendingLoader,
+    this.tmdbCredentials = const TmdbCredentials(),
     this.updateDownloader,
     this.updateInstaller,
     this.releaseChecker,
@@ -138,6 +158,8 @@ class HomeScreen extends StatefulWidget {
   final SeriesLoader? seriesLoader;
   final PlaybackBuilder? playbackBuilder;
   final InfoLoader? infoLoader;
+  final TrendingLoader? trendingLoader;
+  final TmdbCredentials tmdbCredentials;
   final UpdateDownloader? updateDownloader;
   final Future<bool> Function(String path)? updateInstaller;
   final ReleaseChecker? releaseChecker;
@@ -146,6 +168,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const _trendingGroup = '\u0000tmdb-trending';
   final _search = TextEditingController();
 
   /// Favourites and the channel browser are marked as regions so that showing
@@ -153,14 +176,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// focus parents rather than scopes: a scope would confine the directional
   /// buttons to one region, cutting the title bar and the other region off
   /// from a TV remote.
-  final _homeRegion = FocusNode(
-    debugLabel: 'favourites',
-    skipTraversal: true,
-  )..canRequestFocus = false;
-  final _browserRegion = FocusNode(
-    debugLabel: 'browser',
-    skipTraversal: true,
-  )..canRequestFocus = false;
+  final _homeRegion = FocusNode(debugLabel: 'favourites', skipTraversal: true)
+    ..canRequestFocus = false;
+  final _browserRegion = FocusNode(debugLabel: 'browser', skipTraversal: true)
+    ..canRequestFocus = false;
 
   /// The last control focused inside each region, so leaving and returning
   /// lands where the user left off.
@@ -194,6 +213,10 @@ class _HomeScreenState extends State<HomeScreen> {
   int _retryToken = 0;
   Channel? _selected;
   String? _group;
+
+  final Map<MediaKind, List<TmdbTrendingItem>> _trending = {};
+  final Set<MediaKind> _loadingTrending = {};
+  final Map<MediaKind, String> _trendingErrors = {};
 
   /// Which catalogue the browser is showing.
   MediaKind _kind = MediaKind.live;
@@ -290,7 +313,9 @@ class _HomeScreenState extends State<HomeScreen> {
   static String _favoriteLabel(Channel target, {required bool favorite}) {
     final series = target.kind == MediaKind.series;
     if (favorite) {
-      return series ? 'Remove series from favourites' : 'Remove from favourites';
+      return series
+          ? 'Remove series from favourites'
+          : 'Remove from favourites';
     }
     return series ? 'Add series to favourites' : 'Add to favourites';
   }
@@ -596,10 +621,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final target = to.clamp(0, favorites.length - 1);
     if (target == from) return;
     _persist(
-      widget.library.moveFavorite(
-        favorites[from].url,
-        favorites[target].url,
-      ),
+      widget.library.moveFavorite(favorites[from].url, favorites[target].url),
     );
     setState(() {
       if (_moving != null) _moving = target;
@@ -831,10 +853,7 @@ class _HomeScreenState extends State<HomeScreen> {
     builder: (context, _) => PopScope(
       // Back steps out of the layers one at a time before leaving the app.
       canPop:
-          _moving == null &&
-          !_reordering &&
-          _selected == null &&
-          !_browserOpen,
+          _moving == null && !_reordering && _selected == null && !_browserOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_moving != null) {
@@ -852,130 +871,141 @@ class _HomeScreenState extends State<HomeScreen> {
       child: FocusTraversalGroup(
         policy: ReadingOrderTraversalPolicy(),
         child: _selected != null
-            ? Scaffold(
-                backgroundColor: Colors.black,
-                body: _fullscreenPlayer(),
-              )
+            ? Scaffold(backgroundColor: Colors.black, body: _fullscreenPlayer())
             : Scaffold(
-        resizeToAvoidBottomInset: _browserOpen,
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF0C1017),
-          toolbarHeight: 76,
-          title: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.sensors, color: Color(0xFF8AE8BE)),
-              SizedBox(width: 12),
-              Text(
-                'IPTV',
-                style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 3),
-              ),
-            ],
-          ),
-          actions: [
-            if (widget.library.channels.isNotEmpty)
-              IconButton(
-                key: const Key('browser-toggle'),
-                tooltip: _browserOpen
-                    ? 'Hide all channels'
-                    : 'Show all channels',
-                onPressed: () => _setBrowserOpen(!_browserOpen),
-                icon: Icon(
-                  _browserOpen
-                      ? Icons.menu_open_rounded
-                      : Icons.subject_rounded,
+                resizeToAvoidBottomInset: _browserOpen,
+                appBar: AppBar(
+                  backgroundColor: const Color(0xFF0C1017),
+                  toolbarHeight: 76,
+                  title: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sensors, color: Color(0xFF8AE8BE)),
+                      SizedBox(width: 12),
+                      Text(
+                        'IPTV',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 3,
+                        ),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    if (widget.library.channels.isNotEmpty)
+                      IconButton(
+                        key: const Key('browser-toggle'),
+                        tooltip: _browserOpen
+                            ? 'Hide all channels'
+                            : 'Show all channels',
+                        onPressed: () => _setBrowserOpen(!_browserOpen),
+                        icon: Icon(
+                          _browserOpen
+                              ? Icons.menu_open_rounded
+                              : Icons.subject_rounded,
+                        ),
+                      ),
+                    IconButton(
+                      key: const Key('settings-button'),
+                      tooltip: 'Settings',
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (_) => SettingsScreen(
+                          downloader: widget.updateDownloader,
+                          installer: widget.updateInstaller,
+                          checker: widget.releaseChecker,
+                        ),
+                      ),
+                      icon: const Icon(Icons.settings_outlined),
+                    ),
+                    PopupMenuButton<String>(
+                      key: const Key('add-channels-menu'),
+                      enabled: !_busy,
+                      tooltip: 'Add channels',
+                      icon: const Icon(Icons.add_circle_outline),
+                      onSelected: (value) {
+                        if (value == 'xtream') {
+                          _importXtream();
+                        } else if (value == 'stream') {
+                          _openStream();
+                        } else {
+                          _import(fromFile: value == 'file');
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'xtream',
+                          child: Text('Xtream Codes login'),
+                        ),
+                        PopupMenuItem(
+                          value: 'url',
+                          child: Text('Import playlist URL'),
+                        ),
+                        PopupMenuItem(
+                          value: 'file',
+                          child: Text('Import M3U file'),
+                        ),
+                        PopupMenuItem(
+                          value: 'stream',
+                          child: Text('Open stream'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 12),
+                  ],
                 ),
-              ),
-            IconButton(
-              key: const Key('settings-button'),
-              tooltip: 'Settings',
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (_) => SettingsScreen(
-                  downloader: widget.updateDownloader,
-                  installer: widget.updateInstaller,
-                  checker: widget.releaseChecker,
-                ),
-              ),
-              icon: const Icon(Icons.settings_outlined),
-            ),
-            PopupMenuButton<String>(
-              key: const Key('add-channels-menu'),
-              enabled: !_busy,
-              tooltip: 'Add channels',
-              icon: const Icon(Icons.add_circle_outline),
-              onSelected: (value) {
-                if (value == 'xtream') {
-                  _importXtream();
-                } else if (value == 'stream') {
-                  _openStream();
-                } else {
-                  _import(fromFile: value == 'file');
-                }
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'xtream',
-                  child: Text('Xtream Codes login'),
-                ),
-                PopupMenuItem(value: 'url', child: Text('Import playlist URL')),
-                PopupMenuItem(value: 'file', child: Text('Import M3U file')),
-                PopupMenuItem(value: 'stream', child: Text('Open stream')),
-              ],
-            ),
-            const SizedBox(width: 12),
-          ],
-        ),
-        body: SafeArea(
-          child: Column(
-            children: [
-              if (_busy) const LinearProgressIndicator(minHeight: 2),
-              Expanded(
-                child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final browser = Focus(
-                        focusNode: _browserRegion,
-                        child: _channelBrowser(),
-                      );
-                      if (widget.library.channels.isEmpty) {
-                        return Focus(
-                          focusNode: _homeRegion,
-                          child: _emptyLibrary(),
-                        );
-                      }
-                      if (constraints.maxWidth >= 900) {
-                        return Row(
-                          children: [
-                            if (_browserOpen) ...[
-                              SizedBox(
-                                width: constraints.maxWidth >= 1400 ? 430 : 370,
-                                child: browser,
-                              ),
-                              const VerticalDivider(width: 1),
-                            ],
-                            Expanded(
-                              child: Focus(
+                body: SafeArea(
+                  child: Column(
+                    children: [
+                      if (_busy) const LinearProgressIndicator(minHeight: 2),
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final browser = Focus(
+                              focusNode: _browserRegion,
+                              child: _channelBrowser(),
+                            );
+                            if (widget.library.channels.isEmpty) {
+                              return Focus(
                                 focusNode: _homeRegion,
-                                child: _favoritesHome(),
-                              ),
-                            ),
-                          ],
-                        );
-                      }
-                      // The browser covers a phone screen, so it replaces the
-                      // home view rather than squeezing beside it.
-                      if (_browserOpen) return browser;
-                      return Focus(
-                        focusNode: _homeRegion,
-                        child: _favoritesHome(),
-                      );
-                    },
+                                child: _emptyLibrary(),
+                              );
+                            }
+                            if (constraints.maxWidth >= 900) {
+                              return Row(
+                                children: [
+                                  if (_browserOpen) ...[
+                                    SizedBox(
+                                      width: constraints.maxWidth >= 1400
+                                          ? 430
+                                          : 370,
+                                      child: browser,
+                                    ),
+                                    const VerticalDivider(width: 1),
+                                  ],
+                                  Expanded(
+                                    child: Focus(
+                                      focusNode: _homeRegion,
+                                      child: _favoritesHome(),
+                                    ),
+                                  ),
+                                ],
+                              );
+                            }
+                            // The browser covers a phone screen, so it replaces the
+                            // home view rather than squeezing beside it.
+                            if (_browserOpen) return browser;
+                            return Focus(
+                              focusNode: _homeRegion,
+                              child: _favoritesHome(),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ],
-          ),
-        ),
-        ),
       ),
     ),
   );
@@ -990,10 +1020,7 @@ class _HomeScreenState extends State<HomeScreen> {
           slivers: [
             SliverToBoxAdapter(child: _favoritesHeader()),
             if (favorites.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: _noFavorites(),
-              )
+              SliverFillRemaining(hasScrollBody: false, child: _noFavorites())
             else
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
@@ -1030,8 +1057,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         onPlay: () => _open(channel),
                         onToggleFavorite: () =>
                             _persist(widget.library.toggleFavorite(channel)),
-                        onMenu: () =>
-                            _showItemMenu(channel, canReorder: true),
+                        onMenu: () => _showItemMenu(channel, canReorder: true),
                         watchCount: channel.kind == MediaKind.series
                             ? widget.library.seriesWatchCount(channel.url)
                             : null,
@@ -1151,6 +1177,81 @@ class _HomeScreenState extends State<HomeScreen> {
       }),
     ),
   );
+
+  bool get _trendingAvailable =>
+      widget.trendingLoader != null ||
+      widget.tmdbCredentials.configured ||
+      TmdbApi.configured;
+
+  Future<void> _selectGroup(String? group) async {
+    setState(() => _group = group);
+    if (group != _trendingGroup || _trending.containsKey(_kind)) return;
+    await _loadTrending(_kind);
+  }
+
+  Future<void> _loadTrending(MediaKind kind) async {
+    if (_loadingTrending.contains(kind)) return;
+    setState(() {
+      _loadingTrending.add(kind);
+      _trendingErrors.remove(kind);
+    });
+    try {
+      final injected = widget.trendingLoader;
+      late final List<TmdbTrendingItem> items;
+      if (injected != null) {
+        items = await injected(kind);
+      } else {
+        final client = http.Client();
+        try {
+          items = await TmdbApi(
+            client,
+            readAccessToken: widget.tmdbCredentials.readAccessToken.isNotEmpty
+                ? widget.tmdbCredentials.readAccessToken
+                : tmdbReadAccessToken,
+            apiKey: widget.tmdbCredentials.apiKey.isNotEmpty
+                ? widget.tmdbCredentials.apiKey
+                : tmdbApiKey,
+          ).trending(kind);
+        } finally {
+          client.close();
+        }
+      }
+      if (!mounted) return;
+      setState(() => _trending[kind] = items);
+    } on TmdbException catch (error) {
+      if (mounted) setState(() => _trendingErrors[kind] = error.message);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _trendingErrors[kind] =
+              'Unable to load trending titles. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingTrending.remove(kind));
+    }
+  }
+
+  List<Channel> _trendingChannels(List<Channel> channels) {
+    final items = _trending[_kind];
+    if (items == null) return const [];
+    final rank = <String, int>{};
+    for (final (index, item) in items.indexed) {
+      for (final title in item.titles) {
+        rank.putIfAbsent(title, () => index);
+      }
+    }
+    final matches = <(int rank, int position, Channel channel)>[];
+    for (final (position, channel) in channels.indexed) {
+      final itemRank = rank[normalizeMediaTitle(channel.name)];
+      if (itemRank != null) matches.add((itemRank, position, channel));
+    }
+    matches.sort((a, b) {
+      final byRank = a.$1.compareTo(b.$1);
+      return byRank != 0 ? byRank : a.$2.compareTo(b.$2);
+    });
+    return [for (final match in matches) match.$3];
+  }
 
   String get _emptyKindMessage => switch (_kind) {
     MediaKind.live => 'No live channels in this library.',
@@ -1288,14 +1389,23 @@ class _HomeScreenState extends State<HomeScreen> {
     if (series != null) return _seriesBrowser(series);
     final library = widget.library;
     final groups =
-        library.channelsOfKind(_kind).map((channel) => channel.group).toSet().toList()
+        library
+            .channelsOfKind(_kind)
+            .map((channel) => channel.group)
+            .toSet()
+            .toList()
           ..sort();
     final query = _search.text.toLowerCase().trim();
-    final visible = library
-        .channelsOfKind(_kind)
+    final kindChannels = library.channelsOfKind(_kind);
+    final filteredChannels = _group == _trendingGroup
+        ? _trendingChannels(kindChannels)
+        : kindChannels;
+    final visible = filteredChannels
         .where(
           (channel) =>
-              (_group == null || channel.group == _group) &&
+              (_group == null ||
+                  _group == _trendingGroup ||
+                  channel.group == _group) &&
               (channel.name.toLowerCase().contains(query) ||
                   channel.group.toLowerCase().contains(query)),
         )
@@ -1329,13 +1439,17 @@ class _HomeScreenState extends State<HomeScreen> {
                     MediaKind.series => 'Search series',
                   },
                 ),
-                if (groups.isNotEmpty)
+                if (groups.isNotEmpty ||
+                    (_trendingAvailable && _kind != MediaKind.live))
                   Padding(
                     padding: const EdgeInsets.only(top: 10),
                     child: FocusRing(
                       child: DropdownButtonFormField<String>(
                         key: ValueKey(_group),
-                        initialValue: groups.contains(_group) ? _group : null,
+                        initialValue:
+                            groups.contains(_group) || _group == _trendingGroup
+                            ? _group
+                            : null,
                         isExpanded: true,
                         decoration: const InputDecoration(
                           labelText: 'Category',
@@ -1346,6 +1460,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             value: null,
                             child: Text('All categories'),
                           ),
+                          if (_trendingAvailable && _kind != MediaKind.live)
+                            const DropdownMenuItem<String>(
+                              value: _trendingGroup,
+                              child: Text('Trending this week'),
+                            ),
                           ...groups.map(
                             (group) => DropdownMenuItem(
                               value: group,
@@ -1356,7 +1475,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                         ],
-                        onChanged: (value) => setState(() => _group = value),
+                        onChanged: _selectGroup,
                       ),
                     ),
                   ),
@@ -1364,7 +1483,41 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-        if (visible.isEmpty)
+        if (_group == _trendingGroup && _loadingTrending.contains(_kind))
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_group == _trendingGroup && _trendingErrors[_kind] != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _trendingErrors[_kind]!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      key: const Key('retry-trending'),
+                      onPressed: () => _loadTrending(_kind),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (visible.isEmpty)
           SliverFillRemaining(
             hasScrollBody: false,
             child: Center(
@@ -1373,6 +1526,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Text(
                   library.countOfKind(_kind) == 0
                       ? _emptyKindMessage
+                      : _group == _trendingGroup
+                      ? 'None of this week’s TMDB trending titles are in your library.'
                       : 'Nothing matches. Try another search or category.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Colors.white70, height: 1.5),
@@ -1499,19 +1654,14 @@ class _HomeScreenState extends State<HomeScreen> {
         onHover: (_) => _showControls(),
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
-          onTap: () =>
-              _controlsVisible ? _hideControls() : _showControls(),
+          onTap: () => _controlsVisible ? _hideControls() : _showControls(),
           child: _playerLayers(channel, favoriteTarget, favorite),
         ),
       ),
     );
   }
 
-  Widget _playerLayers(
-    Channel channel,
-    Channel favoriteTarget,
-    bool favorite,
-  ) {
+  Widget _playerLayers(Channel channel, Channel favoriteTarget, bool favorite) {
     return Stack(
       fit: StackFit.expand,
       children: [

@@ -1,5 +1,5 @@
 {
-    "version":  "0.4.1",
-    "build":  5,
-    "notes":  "Test bump."
+    "version": "0.4.3",
+    "build": 7,
+    "notes": "Adds TMDB weekly trending filters for movies and series."
 }
