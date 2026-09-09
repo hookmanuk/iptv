@@ -5,17 +5,42 @@ import 'channel.dart';
 /// The logo for a channel, falling back to a generic icon when a playlist
 /// supplies no artwork or the artwork fails to load.
 class ChannelLogo extends StatelessWidget {
-  const ChannelLogo({super.key, required this.channel, this.size = 34});
+  const ChannelLogo({
+    super.key,
+    required this.channel,
+    this.size = 34,
+    this.label,
+  });
   final Channel channel;
   final double size;
 
+  /// Written under the icon where there is no artwork — an episode's `S01E02`,
+  /// which providers seldom illustrate — so the space says something.
+  final String? label;
+
   @override
   Widget build(BuildContext context) {
-    final fallback = Icon(
-      Icons.tv_rounded,
-      size: size,
-      color: Colors.white54,
-    );
+    final icon = Icon(Icons.tv_rounded, size: size, color: Colors.white54);
+    final fallback = label == null
+        ? icon
+        : Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              icon,
+              SizedBox(height: size * 0.2),
+              Text(
+                label!,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: size * 0.5,
+                  height: 1,
+                  letterSpacing: 1,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white70,
+                ),
+              ),
+            ],
+          );
     if (channel.logo == null) return fallback;
     return Image.network(
       channel.logo!,
@@ -54,6 +79,8 @@ class FavoriteTile extends StatefulWidget {
     this.onLeftEdge,
     this.watchCount,
     this.autofocus = false,
+    this.focusNode,
+    this.scale = 1,
   });
 
   final Channel channel;
@@ -93,6 +120,16 @@ class FavoriteTile extends StatefulWidget {
   /// not known.
   final (int watched, int total)? watchCount;
   final bool autofocus;
+
+  /// Supplied for the first tile, so crossing back from the channel list can
+  /// land on the start of the grid rather than on the heading above it.
+  final FocusNode? focusNode;
+
+  /// How much narrower this tile is than a full-width one, from 0 to 1. The
+  /// grid keeps the same number of columns when the browser opens beside it,
+  /// so the tiles — and the text in them — shrink instead of the layout
+  /// reflowing under the viewer.
+  final double scale;
 
   @override
   State<FavoriteTile> createState() => _FavoriteTileState();
@@ -276,6 +313,7 @@ class _FavoriteTileState extends State<FavoriteTile> {
             clipBehavior: Clip.antiAlias,
             child: InkWell(
               autofocus: widget.autofocus,
+              focusNode: widget.focusNode,
               onFocusChange: _onFocusChange,
               onHover: (hovering) => setState(() => _hovering = hovering),
               onTap: widget.moving
@@ -304,7 +342,10 @@ class _FavoriteTileState extends State<FavoriteTile> {
               Positioned.fill(
                 child: Padding(
                   padding: const EdgeInsets.all(6),
-                  child: ChannelLogo(channel: widget.channel, size: 28),
+                  child: ChannelLogo(
+                    channel: widget.channel,
+                    size: 28 * widget.scale,
+                  ),
                 ),
               ),
               // Touch and mouse keep a direct favourite action. Excluding it
@@ -357,7 +398,7 @@ class _FavoriteTileState extends State<FavoriteTile> {
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 12 * widget.scale,
             height: 1.15,
             fontWeight: _focused || widget.selected || widget.moving
                 ? FontWeight.w700
@@ -373,7 +414,7 @@ class _FavoriteTileState extends State<FavoriteTile> {
           overflow: TextOverflow.ellipsis,
           textAlign: TextAlign.center,
           style: TextStyle(
-            fontSize: 10,
+            fontSize: 10 * widget.scale,
             height: 1.3,
             color: widget.watchCount == null ? Colors.white60 : colors.primary,
           ),

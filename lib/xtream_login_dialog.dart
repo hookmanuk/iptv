@@ -177,7 +177,7 @@ class _XtreamLoginDialogState extends State<XtreamLoginDialog> {
         onPressed: () => Navigator.of(context).pop(),
         child: const Text('Cancel'),
       ),
-      FilledButton(
+      TextButton(
         onPressed: _busy ? null : _submit,
         child: const Text('Sign in and import'),
       ),

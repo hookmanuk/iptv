@@ -48,6 +48,12 @@ class Library extends ChangeNotifier {
       browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
       showEpisodePlots =
           preferences.getBool(_showEpisodePlotsKey) ?? false;
+      hideWatchedSeries =
+          preferences.getBool(_hideWatchedSeriesKey) ?? false;
+      final rate = preferences.getDouble(_appRefreshRateKey);
+      // A rate of zero, or one the display no longer offers, simply means the
+      // system's own choice — which is what leaving it alone does.
+      if (rate != null && rate > 1) appRefreshRate = rate;
       final saved = preferences.getString('library.v1');
       if (saved != null) {
         final json = jsonDecode(saved) as Map<String, dynamic>;
@@ -63,6 +69,12 @@ class Library extends ChangeNotifier {
         // unordered set to the same field, so any order is acceptable input.
         _setFavorites((json['favorites'] as List).cast<String>());
         sourceName = json['sourceName'] as String? ?? 'My playlist';
+        final refreshed = (json['lastRefresh'] as num?)?.toInt();
+        // A library stored before refreshing existed has no stamp, and so is
+        // treated as overdue — which fills in the facts it was saved without.
+        if (refreshed != null) {
+          lastRefresh = DateTime.fromMillisecondsSinceEpoch(refreshed);
+        }
       }
       // Favourites moved to a key of their own; the copy inside the library
       // payload above is only a fallback for a library saved before that.
@@ -114,6 +126,8 @@ class Library extends ChangeNotifier {
   static const _favoritesKey = 'favorites.v1';
   static const _browserOnStartKey = 'settings.browserOnStart';
   static const _showEpisodePlotsKey = 'settings.showEpisodePlots';
+  static const _hideWatchedSeriesKey = 'settings.hideWatchedSeries';
+  static const _appRefreshRateKey = 'settings.appRefreshRate';
 
   /// Refresh rates chosen by hand, under their own key so that saving one
   /// does not rewrite the channel list.
@@ -145,6 +159,30 @@ class Library extends ChangeNotifier {
   /// Whether an episode's own description is shown. Off by default: it usually
   /// gives away what happens in the episode about to be watched.
   bool showEpisodePlots = false;
+
+  /// Whether a series every episode of which has been watched is kept out of
+  /// the lists. Off by default, so nothing disappears unasked.
+  bool hideWatchedSeries = false;
+
+  /// The refresh rate the app itself runs the display at, in Hz, or null to
+  /// leave whatever the system chose alone — which is the default.
+  double? appRefreshRate;
+
+  /// When the catalogue was last read from the provider, or null for a library
+  /// stored before that was recorded.
+  DateTime? lastRefresh;
+
+  /// How long a catalogue is used before it is read again. Providers add
+  /// titles daily, and the facts a row shows — its score, its genre — only
+  /// arrive with the catalogue that carries them.
+  static const refreshInterval = Duration(hours: 24);
+
+  /// Whether the catalogue is old enough to be worth reading again. Only a
+  /// library with a stored provider login can be refreshed at all.
+  bool get refreshDue =>
+      account != null &&
+      (lastRefresh == null ||
+          DateTime.now().difference(lastRefresh!) >= refreshInterval);
 
   /// The display refresh rate the viewer chose for a stream, in Hz. A channel
   /// judged once never has to be judged again.
@@ -290,6 +328,25 @@ class Library extends ChangeNotifier {
     return last + 1 < episodes.length ? last + 1 : last;
   }
 
+  /// Whether any episode a series is known to have has been started. False
+  /// for a series never opened, whose episodes are not known.
+  bool hasSeriesProgress(String seriesUrl) =>
+      _seriesEpisodes[seriesUrl]?.any(_progress.containsKey) ?? false;
+
+  /// Forgets how far through every episode of a series the viewer got, so it
+  /// can be started again from the beginning.
+  Future<void> markSeriesUnwatched(String seriesUrl) {
+    final episodes = _seriesEpisodes[seriesUrl];
+    if (episodes == null) return Future.value();
+    var cleared = false;
+    for (final url in episodes) {
+      if (_progress.remove(url) != null) cleared = true;
+    }
+    if (!cleared) return Future.value();
+    notifyListeners();
+    return _saveProgress();
+  }
+
   Future<void> markUnwatched(String url) {
     if (_progress.remove(url) == null) return Future.value();
     notifyListeners();
@@ -346,10 +403,47 @@ class Library extends ChangeNotifier {
     }
   }
 
+  Future<void> setHideWatchedSeries(bool value) async {
+    if (hideWatchedSeries == value) return;
+    hideWatchedSeries = value;
+    notifyListeners();
+    if (!await preferences.setBool(_hideWatchedSeriesKey, value)) {
+      throw StateError('Could not save your settings.');
+    }
+  }
+
+  /// Records the refresh rate the app should run at. Null hands the choice
+  /// back to the system, which is stored as the absent setting it is.
+  Future<void> setAppRefreshRate(double? value) async {
+    if (appRefreshRate == value) return;
+    appRefreshRate = value;
+    notifyListeners();
+    final stored = value == null
+        ? await preferences.remove(_appRefreshRateKey)
+        : await preferences.setDouble(_appRefreshRateKey, value);
+    if (!stored) throw StateError('Could not save your settings.');
+  }
+
+  /// True once every episode a series is known to have is watched. A series
+  /// that has never been opened has no known episodes, and so is never hidden.
+  bool isSeriesWatched(String seriesUrl) {
+    final count = seriesWatchCount(seriesUrl);
+    return count != null && count.$1 >= count.$2;
+  }
+
   bool isFavorite(String url) => _favoriteUrls.contains(url);
 
-  List<Channel> channelsOfKind(MediaKind kind) =>
-      channels.where((channel) => channel.kind == kind).toList();
+  /// The catalogue of one kind, less any fully watched series while the
+  /// viewer has chosen to hide those.
+  List<Channel> channelsOfKind(MediaKind kind) => channels
+      .where(
+        (channel) =>
+            channel.kind == kind &&
+            !(hideWatchedSeries &&
+                kind == MediaKind.series &&
+                isSeriesWatched(channel.url)),
+      )
+      .toList();
 
   int countOfKind(MediaKind kind) =>
       channels.where((channel) => channel.kind == kind).length;
@@ -386,6 +480,9 @@ class Library extends ChangeNotifier {
     channels = imported;
     sourceName = name;
     this.account = account;
+    // Importing is itself a read of the catalogue, so it starts the clock on
+    // the next automatic one.
+    lastRefresh = DateTime.now();
     _favoriteChannels = null;
     final kept = imported.map((channel) => channel.url).toSet();
     _setFavorites(favorites.where(kept.contains));
@@ -445,6 +542,7 @@ class Library extends ChangeNotifier {
       'channels': channels.map((channel) => channel.toJson()).toList(),
       'favorites': favorites,
       'sourceName': sourceName,
+      'lastRefresh': lastRefresh?.millisecondsSinceEpoch,
     });
     final favoritePayload = jsonEncode(favorites);
     final savedAccount = account;

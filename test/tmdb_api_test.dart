@@ -51,6 +51,65 @@ TMDB_API_KEY=api-key
     },
   );
 
+  test('reads the score TMDB sends with the trending list', () async {
+    final client = MockClient(
+      (request) async => http.Response(
+        jsonEncode({
+          'results': [
+            {'title': 'Scored', 'vote_average': 7.83},
+            {'title': 'Unscored', 'vote_average': 0},
+            {'title': 'Nonsense', 'vote_average': 42},
+            {'title': 'Silent'},
+          ],
+        }),
+        200,
+      ),
+    );
+
+    final items = await TmdbApi(
+      client,
+      readAccessToken: 'read-token',
+    ).trending(MediaKind.movie);
+    double? scoreOf(String title) => items
+        .firstWhere((item) => item.titles.contains(title))
+        .rating;
+
+    expect(scoreOf('scored'), closeTo(7.83, 0.001));
+    // A title TMDB has not scored, and one scored off the scale, carry none.
+    expect(scoreOf('unscored'), isNull);
+    expect(scoreOf('nonsense'), isNull);
+    expect(scoreOf('silent'), isNull);
+  });
+
+  test('drops titles that have not been released yet', () async {
+    final tomorrow = DateTime.now().add(const Duration(days: 1));
+    String date(DateTime value) =>
+        value.toIso8601String().substring(0, 10);
+    final client = MockClient(
+      (request) async => http.Response(
+        jsonEncode({
+          'results': [
+            {'title': 'Out Tomorrow', 'release_date': date(tomorrow)},
+            {'title': 'Out Today', 'release_date': date(DateTime.now())},
+            {'title': 'Out Last Year', 'release_date': '2025-01-01'},
+            {'title': 'No Date Given'},
+          ],
+        }),
+        200,
+      ),
+    );
+
+    final items = await TmdbApi(
+      client,
+      readAccessToken: 'read-token',
+    ).trending(MediaKind.movie);
+
+    expect(
+      [for (final item in items) item.titles.first],
+      ['out today', 'out last year', 'no date given'],
+    );
+  });
+
   test('gathers a hundred titles, newest first', () async {
     // Five full pages of twenty, dated a day apart, so page one holds the
     // newest titles and page five the oldest.

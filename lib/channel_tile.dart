@@ -120,6 +120,7 @@ class _ChannelTileState extends State<ChannelTile> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final rating = widget.channel.rating;
     final star = IconButton(
       tooltip:
           widget.favoriteTooltip ??
@@ -248,6 +249,26 @@ class _ChannelTileState extends State<ChannelTile> {
                                       ),
                                     ),
                                   ),
+                                  // The provider's score, where the catalogue
+                                  // carried one, beside the category it is a
+                                  // judgement of.
+                                  if (rating != null) ...[
+                                    const SizedBox(width: 8),
+                                    Icon(
+                                      Icons.star_rounded,
+                                      size: 14,
+                                      color: colors.primary,
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Text(
+                                      formatRating(rating),
+                                      style: TextStyle(
+                                        color: colors.primary,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
                               if (widget.progress > 0 && !widget.watched)
@@ -319,3 +340,4 @@ class _ChannelIcon extends StatelessWidget {
     child: Icon(Icons.tv_rounded, size: 24, color: Colors.white54),
   );
 }
+

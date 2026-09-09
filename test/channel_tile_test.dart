@@ -38,6 +38,39 @@ void main() {
     );
   }
 
+  testWidgets('a row shows its score to one decimal place', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: Scaffold(
+          body: Column(
+            children: [
+              for (final rating in const ['8', '8.75', '0'])
+                ChannelTile(
+                  channel: Channel(
+                    name: 'Rated $rating',
+                    url: 'https://example.com/$rating',
+                    kind: MediaKind.movie,
+                    metadata: {'rating': rating},
+                  ),
+                  selected: false,
+                  favorite: false,
+                  onPlay: () {},
+                  onToggleFavorite: () {},
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    // A whole score keeps its decimal place, so a column of them lines up.
+    expect(find.text('8.0'), findsOneWidget);
+    expect(find.text('8.8'), findsOneWidget);
+    // A provider that scores nothing shows nothing rather than a zero.
+    expect(find.text('0.0'), findsNothing);
+  });
+
   testWidgets('D-pad moves one row at a time and select opens the channel', (
     tester,
   ) async {

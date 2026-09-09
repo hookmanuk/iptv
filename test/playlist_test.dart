@@ -2,6 +2,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 
 void main() {
+  test('formats a release date, leaving anything else alone', () {
+    // What a panel sends alongside a film, and the plain date form.
+    expect(formatReleaseDate('2026-06-10T00:00:00Z'), '10 Jun 2026');
+    expect(formatReleaseDate('2026-06-10'), '10 Jun 2026');
+    expect(formatReleaseDate(' 2026-01-05 '), '05 Jan 2026');
+    // Midnight UTC keeps its own day rather than slipping back a local one.
+    expect(formatReleaseDate('2026-12-31T00:00:00Z'), '31 Dec 2026');
+    // A year, a wording, or nothing at all is shown as it was written.
+    expect(formatReleaseDate('2026'), '2026');
+    expect(formatReleaseDate('June 10, 2026'), 'June 10, 2026');
+    expect(formatReleaseDate(''), '');
+  });
+
   test('parses quoted commas, groups, logos, relative streams and headers', () {
     final channels = parseM3u('''
 #EXTM3U

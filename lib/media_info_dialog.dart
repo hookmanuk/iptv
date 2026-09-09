@@ -69,7 +69,9 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
     });
     try {
       final info = await load(account, widget.channel);
-      if (mounted) setState(() => _info = info);
+      if (mounted) {
+        setState(() => _info = info.withFallback(_localInfo(widget.channel)));
+      }
     } on XtreamException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (_) {
@@ -102,10 +104,14 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
       ('Type', _kindLabel),
       ('Category', widget.channel.group),
       if (_watchedLabel != null) ('Progress', _watchedLabel!),
-      if (info?.released != null) ('Released', info!.released!),
+      if (info?.released != null)
+        ('Released', formatReleaseDate(info!.released!)),
       if (info?.genre != null) ('Genre', info!.genre!),
       if (info?.duration != null) ('Runtime', info!.duration!),
-      if (info?.rating != null) ('Rating', info!.rating!),
+      // Starred so a score reads as one at a glance, the same way the
+      // catalogue rows and the details panel show it.
+      if (info?.rating != null)
+        ('Rating', '★ ${formatRatingText(info!.rating!)}'),
       if (info?.director != null) ('Director', info!.director!),
       if (info?.cast != null) ('Cast', info!.cast!),
     ];
@@ -130,6 +136,7 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
                       child: ColoredBox(
                         color: const Color(0xFF202A36),
                         child: ChannelLogo(
+                          label: widget.channel.episodeLabel,
                           channel: info?.cover == null
                               ? widget.channel
                               : Channel(
@@ -217,7 +224,7 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
         ),
       ),
       actions: [
-        FilledButton(
+        TextButton(
           autofocus: true,
           onPressed: () => Navigator.pop(context),
           child: const Text('Close'),
@@ -280,7 +287,11 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
       loader(account, widget.channel)
           .catchError((Object _) => const MediaInfo())
           .then((info) {
-            if (mounted) setState(() => _info = info);
+            if (mounted) {
+              setState(
+                () => _info = info.withFallback(_localInfo(widget.channel)),
+              );
+            }
           })
           .whenComplete(() {
             if (mounted) setState(() => _loading = false);
@@ -293,10 +304,10 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
     final channel = widget.channel;
     final info = _info;
     final facts = [
-      if (info?.released != null) info!.released!,
+      if (info?.released != null) formatReleaseDate(info!.released!),
       if (info?.genre != null) info!.genre!,
       if (info?.duration != null) info!.duration!,
-      if (info?.rating != null) '★ ${info!.rating!}',
+      if (info?.rating != null) '★ ${formatRatingText(info!.rating!)}',
     ];
     return ColoredBox(
       color: const Color(0xFF0C1017),
@@ -338,6 +349,10 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                         child: ColoredBox(
                           color: const Color(0xFF202A36),
                           child: ChannelLogo(
+                            size: 56,
+                            // Providers rarely illustrate an episode, so the
+                            // poster names it instead of standing empty.
+                            label: channel.episodeLabel,
                             channel: info?.cover == null
                                 ? channel
                                 : Channel(

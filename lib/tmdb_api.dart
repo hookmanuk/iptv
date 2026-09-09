@@ -50,13 +50,18 @@ class TmdbException implements Exception {
 
 /// A ranked TMDB result and all the names by which it can be found locally.
 class TmdbTrendingItem {
-  const TmdbTrendingItem(this.titles, {this.firstAired});
+  const TmdbTrendingItem(this.titles, {this.firstAired, this.rating});
 
   final Set<String> titles;
 
   /// A film's release date or a show's first air date, which is what the
   /// trending list is ordered by. Null when TMDB supplies none.
   final DateTime? firstAired;
+
+  /// TMDB's own score out of ten. It comes back with the trending list at no
+  /// extra cost, and stands in for the catalogues — films especially — where
+  /// a provider scores nothing at all.
+  final double? rating;
 }
 
 typedef TrendingLoader =
@@ -110,9 +115,18 @@ class TmdbApi {
       gathered.addAll(result.items);
       if (page >= result.totalPages) break;
     }
+    // Titles TMDB is already trailing ahead of their release are not in any
+    // library yet, so they are dropped while the list is gathered rather than
+    // filling the catalogue with rows nothing can match.
+    final today = DateTime.now();
+    final cutoff = DateTime.utc(today.year, today.month, today.day);
+    final released = [
+      for (final item in gathered)
+        if (item.firstAired == null || !item.firstAired!.isAfter(cutoff)) item,
+    ];
     // Newest first. TMDB's own ranking breaks ties and carries the titles it
     // gives no date at all, which go last rather than being dropped.
-    final ranked = gathered.indexed.toList()
+    final ranked = released.indexed.toList()
       ..sort((a, b) {
         final left = a.$2.firstAired;
         final right = b.$2.firstAired;
@@ -204,13 +218,25 @@ class TmdbApi {
     if (titles.isEmpty) return null;
     // A film's release date stands in for a show's first air date.
     final dated = value[movie ? 'release_date' : 'first_air_date']?.toString();
+    final score = (value['vote_average'] as num?)?.toDouble();
     return TmdbTrendingItem(
       titles,
       firstAired: dated == null || dated.isEmpty
           ? null
           : DateTime.tryParse(dated),
+      rating: score != null && score > 0 && score <= 10 ? score : null,
     );
   }
+}
+
+/// The release year a catalogue name carries in brackets, as `Title (2026)`,
+/// or null where it names none. Providers list the same title once per
+/// release, so this is what tells those copies apart.
+int? mediaTitleYear(String value) {
+  final match = RegExp(
+    r'[\[(]((?:19|20)\d{2})[\])]\s*$',
+  ).firstMatch(value.trim());
+  return match == null ? null : int.parse(match[1]!);
 }
 
 /// Normalizes punctuation and a trailing release year while keeping matching

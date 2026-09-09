@@ -184,6 +184,83 @@ void main() {
     expect(series.playable, isFalse);
   });
 
+  test('catalogue rows carry the score, wherever the panel keeps it', () async {
+    final api = XtreamApi(
+      catalogue(
+        vod: [
+          // On the row itself, out of ten.
+          {'stream_id': 7, 'name': 'Plain', 'rating': '7.5'},
+          // Nested, which is where some panels put a film's facts.
+          {
+            'stream_id': 8,
+            'name': 'Nested',
+            'info': {'rating': '6', 'genre': 'Drama'},
+          },
+          // Only a five-point score, which is doubled onto the same scale.
+          {'stream_id': 9, 'name': 'Five Point', 'rating_5based': '4.4'},
+          // A placeholder on the row gives way to the real value below it.
+          {
+            'stream_id': 10,
+            'name': 'Placeholder',
+            'rating': '0',
+            'movie_data': {'rating_5based': '3.5'},
+          },
+          {'stream_id': 11, 'name': 'Unrated'},
+        ],
+        series: [
+          // `get_series` rounds the ten-point score, so the finer five-point
+          // one is what a series is judged on.
+          {
+            'series_id': 12,
+            'name': 'A Series',
+            'rating': '8',
+            'rating_5based': '4.35',
+          },
+        ],
+      ),
+    );
+    final result = await load(api);
+    Channel movie(String name) =>
+        result.channels.singleWhere((channel) => channel.name == name);
+
+    expect(movie('Plain').rating, 7.5);
+    expect(movie('Nested').rating, 6);
+    expect(movie('Nested').metadata['genre'], 'Drama');
+    expect(movie('Five Point').rating, 8.8);
+    expect(movie('Placeholder').rating, 7);
+    expect(movie('Unrated').rating, isNull);
+    expect(movie('A Series').rating, 8.7);
+  });
+
+  test('a film’s details are read from both halves of the reply', () async {
+    final api = XtreamApi(
+      MockClient(
+        (request) async => json({
+          'info': {'plot': 'A plot.'},
+          // This panel leaves the score on the echoed catalogue row.
+          'movie_data': {'name': 'A Film', 'rating_5based': '4.4'},
+        }),
+      ),
+    );
+    const account = XtreamAccount(
+      server: 'https://example.com/',
+      username: 'user',
+      password: 'pass',
+    );
+    final info = await api.mediaInfo(
+      account,
+      const Channel(
+        name: 'A Film',
+        url: 'https://example.com/movie/7.mkv',
+        kind: MediaKind.movie,
+        streamId: '7',
+      ),
+    );
+
+    expect(info.plot, 'A plot.');
+    expect(info.rating, '8.8');
+  });
+
   test('a provider without movies or series still imports live', () async {
     final api = XtreamApi(
       MockClient((request) async {

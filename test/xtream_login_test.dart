@@ -112,8 +112,8 @@ void main() {
     await tester.pump();
     expect(
       tester
-          .widget<FilledButton>(
-            find.widgetWithText(FilledButton, 'Sign in and import'),
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, 'Sign in and import'),
           )
           .onPressed,
       isNull,

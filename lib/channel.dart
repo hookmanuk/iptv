@@ -50,6 +50,45 @@ class Channel {
   /// Used to match the display's refresh rate without reading the stream.
   double? get frameRate => double.tryParse(metadata['fps'] ?? '');
 
+  /// True for a single episode of a series, which plays like a film but is
+  /// listed, described and resumed as part of its series.
+  bool get isEpisode => metadata['episode'] == 'true';
+
+  /// The provider's own score out of ten, when the catalogue carried one.
+  /// Values a provider gives out of five are left alone: they are shown as
+  /// they were supplied rather than being rescaled into a different scale.
+  double? get rating {
+    final value = double.tryParse(metadata['rating'] ?? '');
+    return value != null && value > 0 ? value : null;
+  }
+
+  /// An episode's place in its series as `S01E02`, or null where the provider
+  /// numbered neither. Episodes rarely carry artwork, so this stands in for a
+  /// thumbnail as well as naming the episode.
+  String? get episodeLabel {
+    if (!isEpisode) return null;
+    final season = int.tryParse(metadata['season'] ?? '');
+    final number = int.tryParse(metadata['episodeNumber'] ?? '');
+    if (season == null && number == null) return null;
+    String pad(int? value) => (value ?? 0).toString().padLeft(2, '0');
+    return 'S${pad(season)}E${pad(number)}';
+  }
+
+  /// A copy scored by [rating], for a catalogue that scores nothing itself.
+  /// Kept out of storage: it belongs to whatever supplied it, not to the
+  /// provider's own record of the title.
+  Channel withRating(double rating) => Channel(
+    name: name,
+    url: url,
+    group: group,
+    logo: logo,
+    headers: headers,
+    kind: kind,
+    seriesId: seriesId,
+    streamId: streamId,
+    metadata: {...metadata, 'rating': formatRating(rating)},
+  );
+
   Map<String, dynamic> toJson() => {
     'name': name,
     'url': url,
@@ -74,6 +113,51 @@ class Channel {
     streamId: json['streamId'] as String?,
     metadata: Map<String, String>.from(json['metadata'] as Map? ?? {}),
   );
+}
+
+/// Scores are shown to one decimal place throughout, so a column of them
+/// lines up and a whole number reads as the score it is rather than as a
+/// different kind of number from the one above it.
+String formatRating(double rating) => rating.toStringAsFixed(1);
+
+/// The same, for a score still in the text a provider supplied it as. Text
+/// that is not a number is passed through untouched: panels occasionally
+/// answer with a certificate such as `PG` under the same field.
+String formatRatingText(String rating) {
+  final parsed = double.tryParse(rating.trim());
+  return parsed == null ? rating : formatRating(parsed);
+}
+
+const _monthNames = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/// A release date as `10 Jun 2026`.
+///
+/// Panels answer with anything from a bare `2026` to a full UTC timestamp.
+/// Only something that parses as a date is reformatted; everything else is
+/// shown as the provider wrote it, since it is likelier to be a year or a
+/// wording than a date in a shape worth guessing at.
+///
+/// The parsed value's own fields are used rather than a local-time
+/// conversion: a date stamped midnight UTC would otherwise slip back a day
+/// for anyone west of it.
+String formatReleaseDate(String released) {
+  final parsed = DateTime.tryParse(released.trim());
+  if (parsed == null) return released;
+  final day = parsed.day.toString().padLeft(2, '0');
+  return '$day ${_monthNames[parsed.month - 1]} ${parsed.year}';
 }
 
 Uri? networkUri(String value, {Uri? base}) {

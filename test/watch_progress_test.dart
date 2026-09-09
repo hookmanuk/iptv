@@ -71,7 +71,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
   }
 
@@ -239,7 +239,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     await tester.tap(seriesRow);
     await tester.pumpAndSettle();
@@ -421,7 +421,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     await tester.tap(seriesRow);
     await tester.pumpAndSettle();
@@ -456,6 +456,53 @@ void main() {
     }
     expect(store.isWatched(list[4].url), isFalse);
     expect(store.resumeIndex(list), 4);
+  });
+
+  testWidgets('the series menu starts the whole series over', (tester) async {
+    final store = await makeLibrary();
+    final list = episodes(4);
+    await store.recordProgress(list[0].url, hour, hour);
+    await store.recordProgress(list[1].url, const Duration(minutes: 20), hour);
+    // Opening the series is what tells the app which episodes it has.
+    await pumpAndOpenSeries(tester, store);
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('series-back')));
+    await tester.pumpAndSettle();
+
+    Focus.of(tester.element(seriesRow)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark all as unwatched'));
+    await tester.pumpAndSettle();
+
+    for (final episode in list) {
+      expect(store.progressFor(episode.url), isNull, reason: episode.name);
+    }
+    expect(store.isWatched(list[0].url), isFalse);
+    expect(store.resumeIndex(list), 0);
+    expect(store.seriesWatchCount(series.url), (0, 4));
+
+    // Nothing left to forget, so the option is not offered again.
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+    expect(find.text('Mark all as unwatched'), findsNothing);
+    expect(find.text('Series info'), findsOneWidget);
+  });
+
+  testWidgets('an unopened series offers nothing to start over', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    await pumpAndOpenSeries(tester, store);
+
+    Focus.of(tester.element(seriesRow)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Mark all as unwatched'), findsNothing);
   });
 
   testWidgets('the first episode offers no mark-all-previous option', (
@@ -520,7 +567,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
 
     Focus.of(
@@ -536,7 +583,8 @@ void main() {
         find.descendant(of: find.byType(AlertDialog), matching: matching);
     expect(inDialog(find.text('A restaurant drama.')), findsOneWidget);
     expect(inDialog(find.textContaining('Comedy Drama')), findsOneWidget);
-    expect(inDialog(find.textContaining('2022-06-23')), findsOneWidget);
+    // The provider's own '2022-06-23' is shown as a date, not as it was sent.
+    expect(inDialog(find.textContaining('23 Jun 2022')), findsOneWidget);
     // Local facts show even without the provider.
     expect(find.textContaining('Series'), findsWidgets);
     await tester.tap(find.text('Close'));

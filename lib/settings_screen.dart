@@ -89,6 +89,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _message;
   bool _cancelRequested = false;
 
+  /// The refresh rates the display offers. Empty where the host cannot switch
+  /// modes at all, which is where the choice is not offered.
+  List<double> _refreshRates = const [];
+
   /// A check that failed leaves the update available to try anyway: a missing
   /// version file should not be able to block updating altogether.
   bool get _canUpdate =>
@@ -102,6 +106,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // check, and either one arriving re-decides what to offer.
     unawaited(_readVersion());
     unawaited(_checkForUpdate());
+    unawaited(_readRefreshRates());
+  }
+
+  Future<void> _readRefreshRates() async {
+    final rates = await SystemChannel.displayRefreshRates();
+    if (mounted && rates.isNotEmpty) setState(() => _refreshRates = rates);
   }
 
   Future<void> _readVersion() async {
@@ -179,6 +189,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _setShowEpisodePlots(bool value) {
     unawaited(
       widget.library.setShowEpisodePlots(value).catchError((Object _) {}),
+    );
+    setState(() {});
+  }
+
+  void _setHideWatchedSeries(bool value) {
+    unawaited(
+      widget.library.setHideWatchedSeries(value).catchError((Object _) {}),
+    );
+    setState(() {});
+  }
+
+  /// Applies the chosen rate straight away as well as remembering it, so the
+  /// choice can be judged on the television it was made on. Null hands the
+  /// display back to the system.
+  void _setAppRefreshRate(double? value) {
+    unawaited(widget.library.setAppRefreshRate(value).catchError((Object _) {}));
+    unawaited(
+      value == null
+          ? SystemChannel.clearFrameRate()
+          : SystemChannel.setRefreshRate(value),
     );
     setState(() {});
   }
@@ -318,6 +348,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(height: 1.4),
               ),
             ),
+            SwitchListTile(
+              key: const Key('hide-watched-series'),
+              contentPadding: EdgeInsets.zero,
+              value: widget.library.hideWatchedSeries,
+              onChanged: _setHideWatchedSeries,
+              title: const Text('Hide fully watched series'),
+              subtitle: const Text(
+                'Keeps a series out of the lists once every episode of it '
+                'has been watched.',
+                style: TextStyle(height: 1.4),
+              ),
+            ),
             const Divider(height: 24),
             SwitchListTile(
               key: const Key('browser-on-start'),
@@ -330,6 +372,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(height: 1.4),
               ),
             ),
+            if (_refreshRates.length > 1) ...[
+              const Divider(height: 24),
+              const Text(
+                'Display refresh rate',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'What the menus run at. Playback still switches to match '
+                'whatever is being watched.',
+                style: TextStyle(color: Colors.white70, height: 1.4),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<double>(
+                key: const Key('app-refresh-rate'),
+                initialValue: _refreshRates.contains(
+                  widget.library.appRefreshRate,
+                )
+                    ? widget.library.appRefreshRate
+                    : null,
+                isExpanded: true,
+                decoration: const InputDecoration(isDense: true),
+                items: [
+                  const DropdownMenuItem<double>(
+                    value: null,
+                    child: Text('Leave as is'),
+                  ),
+                  for (final rate in _refreshRates)
+                    DropdownMenuItem<double>(
+                      value: rate,
+                      child: Text('${_formatRate(rate)} Hz'),
+                    ),
+                ],
+                onChanged: _setAppRefreshRate,
+              ),
+            ],
             const Divider(height: 24),
             Text(
               key: const Key('update-status'),
@@ -427,3 +505,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 }
+
+/// Rates are reported to two places; a whole number is shown whole, so 60.0
+/// is offered as the 60 the viewer would call it.
+String _formatRate(double rate) => rate == rate.roundToDouble()
+    ? rate.round().toString()
+    : rate.toStringAsFixed(2);

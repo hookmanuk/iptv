@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'package:http/http.dart' as http;
 import 'channel.dart';
 
@@ -69,6 +70,32 @@ typedef XtreamLoader =
       required String password,
     });
 
+/// Re-reads a provider's catalogue with a login already stored. Replaceable
+/// for tests, which have no provider to ask.
+typedef CatalogueRefresher =
+    Future<XtreamImport> Function(XtreamAccount account);
+
+/// Fetches a catalogue on a background isolate.
+///
+/// A large provider answers with several megabytes of JSON and tens of
+/// thousands of channels; decoding and building those on the interface
+/// isolate stalls it for long enough to be seen. Sign-in stays on the main
+/// isolate, where the dialog is waiting on it anyway — this is for the
+/// refreshes that happen behind whatever the viewer is doing.
+Future<XtreamImport> refreshCatalogue(XtreamAccount account) =>
+    Isolate.run(() async {
+      final client = http.Client();
+      try {
+        return await XtreamApi(client).importCatalogue(
+          server: account.server,
+          username: account.username,
+          password: account.password,
+        );
+      } finally {
+        client.close();
+      }
+    });
+
 /// Expands one series into its playable episodes.
 typedef SeriesLoader =
     Future<List<Channel>> Function(XtreamAccount account, String seriesId);
@@ -76,6 +103,31 @@ typedef SeriesLoader =
 /// Fetches the provider's description of a film or series.
 typedef InfoLoader =
     Future<MediaInfo> Function(XtreamAccount account, Channel channel);
+
+/// Settles the score to show from the two scales panels report.
+///
+/// Some name it out of ten, some only out of five under `rating_5based`, and
+/// many carry both. The five-point value is doubled so one scale is shown
+/// throughout, and it wins whenever the ten-point one has been rounded to a
+/// whole number — `get_series` typically does exactly that, so 4.35 out of
+/// five is a truer 8.7 than a bare 8. A score outside the scale is dropped
+/// rather than shown as something it is not.
+String? pickRating({String? tenPoint, String? fivePoint}) {
+  double? parse(String? value) {
+    final parsed = double.tryParse(value?.trim() ?? '');
+    return parsed != null && parsed > 0 ? parsed : null;
+  }
+
+  final ten = parse(tenPoint);
+  final five = parse(fivePoint);
+  final chosen = five != null && (ten == null || ten == ten.roundToDouble())
+      ? five * 2
+      : ten;
+  if (chosen == null || chosen > 10) return null;
+  // Rounded, because doubling a five-point score can otherwise land on
+  // something like 7.400000000000001.
+  return ((chosen * 10).round() / 10).toString();
+}
 
 /// What a provider says about a film or series. Every field is optional:
 /// panels vary widely in what they fill in.
@@ -109,6 +161,21 @@ class MediaInfo {
       rating == null &&
       duration == null;
 
+  /// Fills anything this reply left out from [other], so a detail a catalogue
+  /// row already carried is not lost to a thinner per-title lookup.
+  MediaInfo withFallback(MediaInfo? other) => other == null
+      ? this
+      : MediaInfo(
+          plot: plot ?? other.plot,
+          genre: genre ?? other.genre,
+          cast: cast ?? other.cast,
+          director: director ?? other.director,
+          released: released ?? other.released,
+          rating: rating ?? other.rating,
+          duration: duration ?? other.duration,
+          cover: cover ?? other.cover,
+        );
+
   /// Reads the assorted key spellings different panels use.
   static MediaInfo fromJson(Object? value, {Uri? base}) {
     if (value is! Map) return const MediaInfo();
@@ -139,7 +206,10 @@ class MediaInfo {
         'year',
         'air_date',
       ]),
-      rating: read(['rating', 'rating_5based', 'vote_average']),
+      rating: pickRating(
+        tenPoint: read(['rating', 'vote_average']),
+        fivePoint: read(['rating_5based']),
+      ),
       duration: read(['duration', 'episode_run_time', 'runtime']),
       cover: cover == null ? null : networkUri(cover, base: base)?.toString(),
     );
@@ -384,8 +454,14 @@ class XtreamApi {
     if (id == null || !_idPattern.hasMatch(id)) return const MediaInfo();
     try {
       final data = await _get(_apiUri(account, action, {parameter: id}));
+      // A film's reply is split in two: `info` describes it, `movie_data`
+      // echoes its catalogue row. Panels disagree about which half carries
+      // the score, so both are read, with `info` winning where both do.
+      Map<dynamic, dynamic>? section(String key) =>
+          data is Map && data[key] is Map ? data[key] as Map : null;
+      final merged = {...?section('movie_data'), ...?section('info')};
       return MediaInfo.fromJson(
-        data is Map ? data['info'] : null,
+        merged.isEmpty ? null : merged,
         base: account.base,
       );
     } on XtreamException {
@@ -525,6 +601,7 @@ class XtreamApi {
           logo: _logo(account, item['stream_icon'] ?? item['cover']),
           kind: MediaKind.movie,
           streamId: id,
+          metadata: _catalogueMetadata(item),
         ),
       ));
     }
@@ -561,10 +638,46 @@ class XtreamApi {
           logo: _logo(account, item['cover'] ?? item['stream_icon']),
           kind: MediaKind.series,
           seriesId: id,
+          metadata: _catalogueMetadata(item),
         ),
       );
     }
     return channels;
+  }
+
+  /// The facts a film or series list already carries, so a row can show them
+  /// without a lookup of its own.
+  ///
+  /// Panels disagree about where a row's facts live: some put the score and
+  /// genre on the row itself, others bury them in a nested `info` object. All
+  /// of those places are looked at, and [pickRating] settles the scale.
+  static Map<String, String> _catalogueMetadata(Map<dynamic, dynamic> item) {
+    // Some panels list the row's facts in a nested object instead.
+    final nested = [
+      item,
+      for (final key in const ['info', 'movie_data', 'movie_properties'])
+        if (item[key] is Map) item[key] as Map,
+    ];
+
+    String? text(List<String> keys) {
+      for (final source in nested) {
+        for (final key in keys) {
+          final raw = source[key];
+          if (raw == null) continue;
+          final value = raw is List ? raw.join(', ') : raw.toString().trim();
+          // A panel that has nothing to say fills the field with a placeholder
+          // rather than leaving it out, so a nested copy still gets a look.
+          if (value.isNotEmpty && value != '0' && value != 'null') return value;
+        }
+      }
+      return null;
+    }
+
+    final rating = pickRating(
+      tenPoint: text(const ['rating', 'vote_average']),
+      fivePoint: text(const ['rating_5based']),
+    );
+    return {'rating': ?rating, 'genre': ?text(const ['genre', 'genres'])};
   }
 
   _Episode? _episode(XtreamAccount account, dynamic item) {
@@ -595,6 +708,10 @@ class XtreamApi {
         streamId: id,
         metadata: {
           'episode': 'true',
+          // Episodes almost never carry artwork, so the list falls back to
+          // their place in the series to fill the space a thumbnail would.
+          if (season > 0) 'season': '$season',
+          if (number > 0) 'episodeNumber': '$number',
           // The provider has already probed the file, so the display can be
           // matched to it without opening the stream a second time.
           if (frameRate != null) 'fps': '$frameRate',

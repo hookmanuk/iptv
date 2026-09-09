@@ -135,6 +135,11 @@ class _AndroidPlaybackState extends State<Playback> {
   DateTime _lastReport = DateTime.fromMillisecondsSinceEpoch(0);
   int _openGeneration = 0;
 
+  /// Media3 draws nothing until its first frame, and a stream on a TV stick
+  /// can take several seconds to reach one. Without this the screen is simply
+  /// black, which reads as a failure rather than as work in progress.
+  bool _loading = true;
+
   @override
   void initState() {
     super.initState();
@@ -189,12 +194,14 @@ class _AndroidPlaybackState extends State<Playback> {
       case PlayerActivityState.playing:
         widget.controller?.update(isPlaying: true);
         _markStarted();
+        _setLoading(false);
       case PlayerActivityState.paused:
       case PlayerActivityState.completed:
       case PlayerActivityState.stopped:
         widget.controller?.update(isPlaying: false);
       case PlayerActivityState.buffering:
         _buffered = true;
+        _setLoading(true);
       case PlayerActivityState.loaded:
         if (_buffered) _markStarted();
         unawaited(_refreshSubtitles());
@@ -234,11 +241,19 @@ class _AndroidPlaybackState extends State<Playback> {
   void _setError(String? message) {
     if (_error == message || !mounted) return;
     setState(() => _error = message);
+    // A stream that has failed is not still opening, so the spinner goes with
+    // the picture rather than sitting over the failure message.
+    if (message != null) _setLoading(false);
     final report = widget.onErrorChanged;
     if (report == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) report(message != null);
     });
+  }
+
+  void _setLoading(bool loading) {
+    if (_loading == loading || !mounted) return;
+    setState(() => _loading = loading);
   }
 
   void _markStarted() {
@@ -247,6 +262,7 @@ class _AndroidPlaybackState extends State<Playback> {
     _pendingError = null;
     _graceTimer?.cancel();
     _setError(null);
+    _setLoading(false);
     // Media3 reports no frame rate of its own, so there is nothing to pass on.
     unawaited(widget.matchDisplay?.call(null));
   }
@@ -300,6 +316,7 @@ class _AndroidPlaybackState extends State<Playback> {
     _duration = Duration.zero;
     _pendingError = null;
     _subtitleTracks = const [];
+    _setLoading(true);
     widget.controller?.update(
       isPlaying: true,
       subtitlesOn: false,
@@ -348,6 +365,7 @@ class _AndroidPlaybackState extends State<Playback> {
       fit: StackFit.expand,
       children: [
         NativeVideoPlayer(controller: _player),
+        if (_loading && _error == null) const _OpeningIndicator(),
         if (_error != null)
           ColoredBox(
             color: const Color(0xE610151D),
@@ -364,7 +382,7 @@ class _AndroidPlaybackState extends State<Playback> {
                     const SizedBox(height: 12),
                     Text(_error!, textAlign: TextAlign.center),
                     const SizedBox(height: 12),
-                    FilledButton.icon(
+                    TextButton.icon(
                       autofocus: true,
                       onPressed: _open,
                       icon: const Icon(Icons.refresh),
@@ -376,6 +394,21 @@ class _AndroidPlaybackState extends State<Playback> {
             ),
           ),
       ],
+    ),
+  );
+}
+
+/// Shown while a stream is opening or rebuffering. Media3 gives no indicator
+/// of its own, so a slow stream would otherwise look like a dead screen.
+class _OpeningIndicator extends StatelessWidget {
+  const _OpeningIndicator();
+
+  @override
+  Widget build(BuildContext context) => const Center(
+    child: SizedBox(
+      width: 48,
+      height: 48,
+      child: CircularProgressIndicator(strokeWidth: 3),
     ),
   );
 }
@@ -636,7 +669,7 @@ class _PlaybackState extends State<Playback> {
                     const SizedBox(height: 12),
                     Text(_error!, textAlign: TextAlign.center),
                     const SizedBox(height: 12),
-                    FilledButton.icon(
+                    TextButton.icon(
                       autofocus: true,
                       onPressed: _open,
                       icon: const Icon(Icons.refresh),

@@ -83,7 +83,7 @@ void main() {
     expect(find.text('A Film'), findsOneWidget);
     expect(find.text('World News'), findsNothing);
 
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     expect(find.text('A Series'), findsOneWidget);
     expect(find.text('A Film'), findsNothing);
@@ -104,7 +104,7 @@ void main() {
       ),
     );
     await openBrowser(tester);
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
 
     await tester.tap(seriesRow);
@@ -141,7 +141,7 @@ void main() {
       IptvApp(library: store, seriesLoader: (_, _) async => episodes),
     );
     await openBrowser(tester);
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     await tester.tap(seriesRow);
     await tester.pumpAndSettle();
@@ -231,6 +231,59 @@ void main() {
     expect(Focus.of(tester.element(favorites.first)).hasPrimaryFocus, isTrue);
   });
 
+  testWidgets('the favourites filter narrows the grid to one kind', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    for (final channel in catalogue) {
+      await store.toggleFavorite(channel);
+    }
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('favourites-filter')), findsOneWidget);
+    expect(find.text('World News'), findsOneWidget);
+    expect(find.text('A Series'), findsOneWidget);
+
+    await tester.tap(find.text('Live'));
+    await tester.pumpAndSettle();
+    expect(find.text('World News'), findsOneWidget);
+    expect(find.text('A Series'), findsNothing);
+    expect(find.text('A Film'), findsNothing);
+
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+    expect(find.text('A Series'), findsOneWidget);
+    expect(find.text('World News'), findsNothing);
+
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.text('World News'), findsOneWidget);
+    expect(find.text('A Film'), findsOneWidget);
+  });
+
+  testWidgets('a fully watched series is hidden once that is turned on', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    await store.toggleFavorite(catalogue[2]);
+    await store.rememberSeriesEpisodes(catalogue[2].url, episodes);
+    await store.markManyWatched([for (final e in episodes) e.url]);
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+    expect(find.text('A Series'), findsOneWidget);
+
+    await store.setHideWatchedSeries(true);
+    await tester.pumpAndSettle();
+    expect(find.text('A Series'), findsNothing);
+
+    // The catalogue behind the browser drops it as well.
+    await openBrowser(tester);
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+    expect(find.text('A Series'), findsNothing);
+  });
+
   testWidgets('a live channel leaves the favourites in place', (tester) async {
     final store = await libraryWith();
     await tester.binding.setSurfaceSize(const Size(1200, 900));
@@ -278,11 +331,8 @@ void main() {
       ),
     );
     await openBrowser(tester);
+    // Movies open on Trending, so nothing has to be picked from the list.
     await tester.tap(find.text('Movies'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('All categories'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Trending this week').last);
     await tester.pumpAndSettle();
 
     expect(requested, [MediaKind.movie]);
@@ -294,13 +344,168 @@ void main() {
     expect(find.text('World News'), findsNothing);
   });
 
+  testWidgets('trending keeps only the newest copy of a repeated title', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    // The same film three times over, as a provider that has carried it since
+    // its first release lists it.
+    for (final year in ['2019', '2026', '']) {
+      await store.add(
+        Channel(
+          name: year.isEmpty ? 'A Film' : 'A Film ($year)',
+          url: 'https://example.com/movie/$year-8.mkv',
+          group: 'Drama',
+          kind: MediaKind.movie,
+        ),
+      );
+    }
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        trendingLoader: (_) async => const [
+          TmdbTrendingItem({'a film'}),
+        ],
+      ),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('A Film (2026)'), findsOneWidget);
+    expect(find.text('A Film (2019)'), findsNothing);
+    expect(find.text('A Film'), findsNothing);
+  });
+
+  testWidgets('TMDB scores a film its provider left unrated', (tester) async {
+    final store = await libraryWith();
+    await store.add(
+      const Channel(
+        name: 'Scored Film',
+        url: 'https://example.com/movie/8.mkv',
+        group: 'Drama',
+        kind: MediaKind.movie,
+        // What this provider sends for every film it carries.
+        metadata: {'rating': '0'},
+      ),
+    );
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        trendingLoader: (_) async => const [
+          TmdbTrendingItem({'scored film'}, rating: 7.83),
+          TmdbTrendingItem({'a film'}),
+        ],
+      ),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('7.8'), findsOneWidget);
+    // A title TMDB does not score is still listed, just without one.
+    expect(find.text('A Film'), findsOneWidget);
+  });
+
+  testWidgets('the refresh button re-reads the catalogue and keeps stars', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    await store.toggleFavorite(catalogue[1]);
+    const refreshed = [
+      Channel(name: 'World News', url: 'https://example.com/live/1.ts'),
+      Channel(
+        name: 'A Film',
+        url: 'https://example.com/movie/7.mkv',
+        group: 'Drama',
+        kind: MediaKind.movie,
+        metadata: {'rating': '7.5'},
+      ),
+      Channel(
+        name: 'Brand New Film',
+        url: 'https://example.com/movie/9.mkv',
+        group: 'Drama',
+        kind: MediaKind.movie,
+      ),
+    ];
+    var calls = 0;
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        catalogueRefresher: (account) async {
+          calls++;
+          return const XtreamImport(
+            channels: refreshed,
+            sourceName: 'example.com',
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('refresh-catalogue')));
+    await tester.pumpAndSettle();
+
+    expect(calls, 1);
+    expect(store.countOfKind(MediaKind.movie), 2);
+    // The star survives, and so does the login the refresh was made with.
+    expect(store.isFavorite('https://example.com/movie/7.mkv'), isTrue);
+    expect(store.account?.username, 'user');
+    // The score the catalogue now carries reaches the row.
+    await openBrowser(tester);
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    expect(find.text('7.5'), findsOneWidget);
+  });
+
+  testWidgets('a day-old catalogue is re-read when the app opens', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    store.lastRefresh = DateTime.now().subtract(const Duration(hours: 25));
+    expect(store.refreshDue, isTrue);
+    var calls = 0;
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        catalogueRefresher: (account) async {
+          calls++;
+          return const XtreamImport(channels: catalogue, sourceName: 'x');
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(calls, 1);
+    expect(store.refreshDue, isFalse);
+  });
+
+  testWidgets('a fresh catalogue is left alone when the app opens', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    var calls = 0;
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        catalogueRefresher: (account) async {
+          calls++;
+          return const XtreamImport(channels: catalogue, sourceName: 'x');
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(calls, 0);
+  });
+
   testWidgets('a series without a stored login asks the user to sign in', (
     tester,
   ) async {
     final store = await libraryWith(withAccount: null);
     await tester.pumpWidget(IptvApp(library: store));
     await openBrowser(tester);
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     await tester.tap(seriesRow);
     await tester.pumpAndSettle();
@@ -324,7 +529,7 @@ void main() {
       ),
     );
     await openBrowser(tester);
-    await tester.tap(find.text('Series'));
+    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     await tester.tap(seriesRow);
     await tester.pumpAndSettle();
