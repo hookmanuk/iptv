@@ -75,6 +75,18 @@ The file is bundled into release builds but excluded from source control. `TMDB_
 
 Build-time `--dart-define` values remain an optional fallback for CI. `release/publish.ps1` reads them from the `TMDB_READ_ACCESS_TOKEN` or `TMDB_API_KEY` environment variable, or accepts `-TmdbReadAccessToken` and `-TmdbApiKey` parameters. Values in `assets/config/tmdb.env` take precedence.
 
+### TMDB recommendations
+
+Movies and Series include **Recommended** immediately below Trending. No user login is required. The app uses the title and release year of up to ten recently watched movies or progressed series, resolves each through TMDB search, and asks TMDB for its direct recommendations.
+
+Only released, unwatched recommendations that confidently match something playable in the current IPTV catalogue are displayed, ordered newest-first. The initial implementation deliberately does not fill gaps with generic discovery or popularity results. A provider does not need to include TMDB IDs in its catalogue.
+
+Each recommendation row shows its TMDB priority beneath the title. A title recommended from several watched sources is identified by its match count and best position, and receives higher priority than a single-source result when release dates tie.
+
+The Recommended view defaults to **Newest** and includes a sort selector for **Most recommended**, which puts repeated direct recommendations first before comparing their TMDB positions. The selected order is remembered across app exits.
+
+Recommended uses the same TMDB credential as Trending. Watched history remains entirely local and is not uploaded or synchronized with an external account.
+
 ## Movies and series
 
 An Xtream login imports live channels, movies and series in one pass. Live channels decide whether the login succeeded — a provider with no movie or series catalogue, or one that errors on those endpoints, still gives a working live import.
@@ -93,7 +105,7 @@ An item counts as watched at 90%. Opening a favourited series jumps straight to 
 - **Next up** — the episode after the last finished one.
 - Neither, on the first episode, if the series has not been started.
 
-Each episode row shows a progress bar, and finished ones a tick. An episode's menu — menu button, long press, or right-click — marks it watched or unwatched, or **Mark all up to here as watched** for catching up on a series in one go; each moves the resume point accordingly. Progress is capped at 500 items and remembered episode lists at 200 series, oldest dropped first.
+Each episode row shows a progress bar, and finished ones a tick. An episode's menu — menu button, long press, or right-click — marks it watched or unwatched, or **Mark all up to here as watched** for catching up on a series in one go; each moves the resume point accordingly. Progress is capped at 20,000 items and remembered episode lists at 200 series, oldest dropped first.
 
 ### Info
 

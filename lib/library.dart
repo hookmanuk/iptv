@@ -46,10 +46,12 @@ class Library extends ChangeNotifier {
   Library(this.preferences) {
     try {
       browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
-      showEpisodePlots =
-          preferences.getBool(_showEpisodePlotsKey) ?? false;
-      hideWatchedSeries =
-          preferences.getBool(_hideWatchedSeriesKey) ?? false;
+      showEpisodePlots = preferences.getBool(_showEpisodePlotsKey) ?? false;
+      hideWatchedSeries = preferences.getBool(_hideWatchedSeriesKey) ?? false;
+      recommendationSort =
+          preferences.getString(_recommendationSortKey) == 'mostRecommended'
+          ? 'mostRecommended'
+          : 'newest';
       final rate = preferences.getDouble(_appRefreshRateKey);
       // A rate of zero, or one the display no longer offers, simply means the
       // system's own choice — which is what leaving it alone does.
@@ -114,6 +116,20 @@ class Library extends ChangeNotifier {
           }
         }
       }
+      final savedEpisodeChannels = preferences.getString(_episodeChannelsKey);
+      if (savedEpisodeChannels != null) {
+        final json = jsonDecode(savedEpisodeChannels) as Map<String, dynamic>;
+        for (final entry in json.entries) {
+          final episodes = entry.value;
+          if (episodes is List) {
+            _episodeChannels[entry.key] = [
+              for (final value in episodes)
+                if (value is Map)
+                  Channel.fromJson(Map<String, dynamic>.from(value)),
+            ];
+          }
+        }
+      }
     } catch (_) {
       loadError =
           'The saved playlist could not be restored. Please import it again.';
@@ -128,6 +144,8 @@ class Library extends ChangeNotifier {
   static const _showEpisodePlotsKey = 'settings.showEpisodePlots';
   static const _hideWatchedSeriesKey = 'settings.hideWatchedSeries';
   static const _appRefreshRateKey = 'settings.appRefreshRate';
+  static const _recommendationSortKey = 'settings.recommendationSort';
+  static const _episodeChannelsKey = 'series.channels.v1';
 
   /// Refresh rates chosen by hand, under their own key so that saving one
   /// does not rewrite the channel list.
@@ -163,6 +181,10 @@ class Library extends ChangeNotifier {
   /// Whether a series every episode of which has been watched is kept out of
   /// the lists. Off by default, so nothing disappears unasked.
   bool hideWatchedSeries = false;
+
+  /// The name of the ordering used by the Recommended category. Stored as
+  /// text so this preference stays independent of the recommendation UI.
+  String recommendationSort = 'newest';
 
   /// The refresh rate the app itself runs the display at, in Hz, or null to
   /// leave whatever the system chose alone — which is the default.
@@ -202,9 +224,15 @@ class Library extends ChangeNotifier {
   final Map<String, List<String>> _seriesEpisodes = {};
   Future<void> _pendingSeries = Future.value();
 
+  /// Episode identity and numbering for series that have been opened. URLs
+  /// alone are enough for resume, while the full records preserve episode
+  /// identity and numbering for future library features.
+  final Map<String, List<Channel>> _episodeChannels = {};
+  Future<void> _pendingEpisodeChannels = Future.value();
+
   /// Both caches are capped so a long-running library cannot grow without
   /// bound; the least recently touched entries go first.
-  static const _maxProgressEntries = 500;
+  static const _maxProgressEntries = 20000;
   static const _maxSeriesRemembered = 200;
 
   /// The refresh rate the viewer chose for [url], or null to work it out.
@@ -234,6 +262,9 @@ class Library extends ChangeNotifier {
   WatchProgress? progressFor(String url) => _progress[url];
 
   bool isWatched(String url) => _progress[url]?.watched ?? false;
+
+  Iterable<String> get watchedUrls =>
+      _progress.entries.where((entry) => entry.value.watched).map((e) => e.key);
 
   /// Where to resume [url], or null to start from the beginning.
   Duration? resumePoint(String url) {
@@ -292,10 +323,24 @@ class Library extends ChangeNotifier {
       ..remove(seriesUrl)
       ..[seriesUrl] = [for (final episode in episodes) episode.url];
     while (_seriesEpisodes.length > _maxSeriesRemembered) {
-      _seriesEpisodes.remove(_seriesEpisodes.keys.first);
+      final removed = _seriesEpisodes.keys.first;
+      _seriesEpisodes.remove(removed);
+      _episodeChannels.remove(removed);
     }
-    return _saveSeriesEpisodes();
+    _episodeChannels
+      ..remove(seriesUrl)
+      ..[seriesUrl] = List.of(episodes);
+    return Future.wait([_saveSeriesEpisodes(), _saveEpisodeChannels()]);
   }
+
+  List<Channel>? knownEpisodesForSeries(String seriesUrl) {
+    final episodes = _episodeChannels[seriesUrl];
+    return episodes == null ? null : List.unmodifiable(episodes);
+  }
+
+  Iterable<String> get seriesUrlsWithProgress => _seriesEpisodes.entries
+      .where((entry) => entry.value.any(_progress.containsKey))
+      .map((entry) => entry.key);
 
   /// How many of a series' episodes are watched, as watched and total, or null
   /// for a series whose episodes have never been listed.
@@ -313,6 +358,20 @@ class Library extends ChangeNotifier {
       }
     });
     _pendingSeries = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  Future<void> _saveEpisodeChannels() {
+    final payload = jsonEncode({
+      for (final entry in _episodeChannels.entries)
+        entry.key: [for (final episode in entry.value) episode.toJson()],
+    });
+    final operation = _pendingEpisodeChannels.then((_) async {
+      if (!await preferences.setString(_episodeChannelsKey, payload)) {
+        throw StateError('Could not save series episode details.');
+      }
+    });
+    _pendingEpisodeChannels = operation.catchError((Object _) {});
     return operation;
   }
 
@@ -409,6 +468,18 @@ class Library extends ChangeNotifier {
     notifyListeners();
     if (!await preferences.setBool(_hideWatchedSeriesKey, value)) {
       throw StateError('Could not save your settings.');
+    }
+  }
+
+  Future<void> setRecommendationSort(String value) async {
+    if (value != 'newest' && value != 'mostRecommended') {
+      throw ArgumentError.value(value, 'value', 'Unknown recommendation sort');
+    }
+    if (recommendationSort == value) return;
+    recommendationSort = value;
+    notifyListeners();
+    if (!await preferences.setString(_recommendationSortKey, value)) {
+      throw StateError('Could not save the recommendation sort order.');
     }
   }
 

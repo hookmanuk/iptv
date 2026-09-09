@@ -22,6 +22,7 @@ class ChannelTile extends StatefulWidget {
     this.progress = 0,
     this.watched = false,
     this.badge,
+    this.subtitle,
   });
 
   final Channel channel;
@@ -56,6 +57,10 @@ class ChannelTile extends StatefulWidget {
 
   /// A short label such as 'Resume' or 'Next up'.
   final String? badge;
+
+  /// Replaces the normal provider category beneath the title when a filtered
+  /// view has more useful context to show.
+  final String? subtitle;
 
   @override
   State<ChannelTile> createState() => _ChannelTileState();
@@ -241,7 +246,7 @@ class _ChannelTileState extends State<ChannelTile> {
                                   ],
                                   Flexible(
                                     child: Text(
-                                      widget.channel.group,
+                                      widget.subtitle ?? widget.channel.group,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
@@ -340,4 +345,3 @@ class _ChannelIcon extends StatelessWidget {
     child: Icon(Icons.tv_rounded, size: 24, color: Colors.white54),
   );
 }
-

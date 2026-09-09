@@ -228,7 +228,8 @@ double? providerFrameRate(Object? info) {
     if (raw == null || raw.isEmpty) continue;
     final parts = raw.split('/');
     final value = parts.length == 2
-        ? (double.tryParse(parts.first) ?? 0) / (double.tryParse(parts.last) ?? 0)
+        ? (double.tryParse(parts.first) ?? 0) /
+              (double.tryParse(parts.last) ?? 0)
         : double.tryParse(raw);
     if (value != null && value.isFinite && value > 1 && value <= 480) {
       return value;
@@ -484,9 +485,7 @@ class XtreamApi {
     final id = channel.streamId;
     if (id == null || !_idPattern.hasMatch(id)) return null;
     try {
-      final data = await _get(
-        _apiUri(account, 'get_vod_info', {'vod_id': id}),
-      );
+      final data = await _get(_apiUri(account, 'get_vod_info', {'vod_id': id}));
       return providerFrameRate(data is Map ? data['info'] : null);
     } catch (_) {
       // A panel that answers nothing useful leaves the display alone.
@@ -677,7 +676,18 @@ class XtreamApi {
       tenPoint: text(const ['rating', 'vote_average']),
       fivePoint: text(const ['rating_5based']),
     );
-    return {'rating': ?rating, 'genre': ?text(const ['genre', 'genres'])};
+    return {
+      'rating': ?rating,
+      'genre': ?text(const ['genre', 'genres']),
+      'tmdbId': ?text(const ['tmdb_id', 'tmdb']),
+      'imdbId': ?text(const ['imdb_id', 'imdb']),
+      'year': ?text(const ['year', 'release_year']),
+      'released': ?text(const [
+        'releasedate',
+        'release_date',
+        'first_air_date',
+      ]),
+    };
   }
 
   _Episode? _episode(XtreamAccount account, dynamic item) {

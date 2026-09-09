@@ -204,7 +204,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// choice can be judged on the television it was made on. Null hands the
   /// display back to the system.
   void _setAppRefreshRate(double? value) {
-    unawaited(widget.library.setAppRefreshRate(value).catchError((Object _) {}));
+    unawaited(
+      widget.library.setAppRefreshRate(value).catchError((Object _) {}),
+    );
     unawaited(
       value == null
           ? SystemChannel.clearFrameRate()
@@ -387,9 +389,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 10),
               DropdownButtonFormField<double>(
                 key: const Key('app-refresh-rate'),
-                initialValue: _refreshRates.contains(
-                  widget.library.appRefreshRate,
-                )
+                initialValue:
+                    _refreshRates.contains(widget.library.appRefreshRate)
                     ? widget.library.appRefreshRate
                     : null,
                 isExpanded: true,
@@ -466,7 +467,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 key: const Key('update-message'),
                 style: TextStyle(
                   height: 1.5,
-                  color: _stage == _Stage.failed ? colors.error : colors.primary,
+                  color: _stage == _Stage.failed
+                      ? colors.error
+                      : colors.primary,
                 ),
               ),
             ],

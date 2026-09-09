@@ -50,9 +50,16 @@ class TmdbException implements Exception {
 
 /// A ranked TMDB result and all the names by which it can be found locally.
 class TmdbTrendingItem {
-  const TmdbTrendingItem(this.titles, {this.firstAired, this.rating});
+  const TmdbTrendingItem(
+    this.titles, {
+    this.tmdbId,
+    this.firstAired,
+    this.rating,
+    this.recommendationRank,
+  });
 
   final Set<String> titles;
+  final int? tmdbId;
 
   /// A film's release date or a show's first air date, which is what the
   /// trending list is ordered by. Null when TMDB supplies none.
@@ -62,10 +69,35 @@ class TmdbTrendingItem {
   /// extra cost, and stands in for the catalogues — films especially — where
   /// a provider scores nothing at all.
   final double? rating;
+
+  /// One-based position in a single direct TMDB recommendation response.
+  /// Null for trending and search results.
+  final int? recommendationRank;
+
+  TmdbTrendingItem withRecommendationRank(int rank) => TmdbTrendingItem(
+    titles,
+    tmdbId: tmdbId,
+    firstAired: firstAired,
+    rating: rating,
+    recommendationRank: rank,
+  );
 }
 
 typedef TrendingLoader =
     Future<List<TmdbTrendingItem>> Function(MediaKind kind);
+
+class TmdbRecommendationSeed {
+  const TmdbRecommendationSeed({required this.title, this.year});
+
+  final String title;
+  final int? year;
+}
+
+typedef RecommendationLoader =
+    Future<List<TmdbTrendingItem>> Function(
+      MediaKind kind,
+      List<TmdbRecommendationSeed> sources,
+    );
 
 class TmdbApi {
   TmdbApi(
@@ -91,6 +123,10 @@ class TmdbApi {
 
   /// A page cap, so a provider that keeps answering cannot be walked forever.
   static const _maxPages = 10;
+
+  /// The most recently watched titles used as recommendation sources. Each
+  /// source is one TMDB request, so this deliberately stays modest.
+  static const recommendationSourceLimit = 10;
 
   /// Gets this week's ranked movies or TV shows, newest first. Live channels
   /// have no TMDB equivalent and are deliberately rejected.
@@ -138,6 +174,87 @@ class TmdbApi {
         return byDate != 0 ? byDate : a.$1.compareTo(b.$1);
       });
     return [for (final (_, item) in ranked.take(trendingLimit)) item];
+  }
+
+  /// Combines TMDB's direct recommendations for recently watched titles.
+  /// No discovery or popularity results are added when TMDB has no match.
+  Future<List<TmdbTrendingItem>> recommendations(
+    MediaKind kind,
+    Iterable<int> sourceIds,
+  ) async {
+    if (kind == MediaKind.live) return const [];
+    if (readAccessToken.isEmpty && apiKey.isEmpty) {
+      throw const TmdbException('TMDB access has not been configured.');
+    }
+    final media = kind == MediaKind.movie ? 'movie' : 'tv';
+    final combined = <TmdbTrendingItem>[];
+    for (final sourceId in sourceIds.take(recommendationSourceLimit)) {
+      final page = await _recommendationPage(media, sourceId, kind);
+      for (final item in page) {
+        final id = item.tmdbId;
+        if (id != null && id != sourceId) combined.add(item);
+      }
+    }
+    return combined;
+  }
+
+  /// Resolves watched catalogue titles through TMDB search before requesting
+  /// their direct recommendations. This works with IPTV catalogues that carry
+  /// titles and years but omit TMDB's numeric IDs.
+  Future<List<TmdbTrendingItem>> recommendationsForTitles(
+    MediaKind kind,
+    Iterable<TmdbRecommendationSeed> sources,
+  ) async {
+    final ids = <int>[];
+    for (final source in sources.take(recommendationSourceLimit)) {
+      final id = await searchId(kind, source);
+      if (id != null && !ids.contains(id)) ids.add(id);
+    }
+    return recommendations(kind, ids);
+  }
+
+  Future<int?> searchId(MediaKind kind, TmdbRecommendationSeed source) async {
+    final movie = kind == MediaKind.movie;
+    final uri =
+        Uri.https('api.themoviedb.org', '/3/search/${movie ? 'movie' : 'tv'}', {
+          'query': source.title,
+          'language': 'en-US',
+          'include_adult': 'false',
+          if (source.year != null)
+            movie ? 'year' : 'first_air_date_year': '${source.year}',
+          if (readAccessToken.isEmpty) 'api_key': apiKey,
+        });
+    final results = await _items(uri, kind, recommendation: true);
+    final wanted = normalizeMediaTitle(source.title);
+    for (final result in results) {
+      if (!result.titles.contains(wanted)) continue;
+      if (source.year != null && result.firstAired?.year != source.year) {
+        continue;
+      }
+      return result.tmdbId;
+    }
+    return null;
+  }
+
+  Future<List<TmdbTrendingItem>> _recommendationPage(
+    String media,
+    int sourceId,
+    MediaKind kind,
+  ) async {
+    final uri = Uri.https(
+      'api.themoviedb.org',
+      '/3/$media/$sourceId/recommendations',
+      {
+        'language': 'en-US',
+        'page': '1',
+        if (readAccessToken.isEmpty) 'api_key': apiKey,
+      },
+    );
+    final items = await _items(uri, kind, recommendation: true);
+    return [
+      for (final (index, item) in items.indexed)
+        item.withRecommendationRank(index + 1),
+    ];
   }
 
   Future<({List<TmdbTrendingItem> items, int totalPages})> _page(
@@ -204,6 +321,59 @@ class TmdbApi {
     }
   }
 
+  Future<List<TmdbTrendingItem>> _items(
+    Uri uri,
+    MediaKind kind, {
+    required bool recommendation,
+  }) async {
+    try {
+      final request = http.Request('GET', uri)
+        ..headers['Accept'] = 'application/json';
+      if (readAccessToken.isNotEmpty) {
+        request.headers['Authorization'] = 'Bearer $readAccessToken';
+      }
+      final response = await client.send(request).timeout(timeout);
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw const TmdbException(
+          'TMDB denied access. Check its API credentials.',
+        );
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw TmdbException(
+          'TMDB returned HTTP ${response.statusCode}. Please try again.',
+        );
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.stream) {
+        if (bytes.length + chunk.length > maxResponseBytes) {
+          throw const TmdbException(
+            'TMDB returned an unexpectedly large response.',
+          );
+        }
+        bytes.addAll(chunk);
+      }
+      final decoded = jsonDecode(utf8.decode(bytes));
+      final results = decoded is Map ? decoded['results'] : null;
+      if (results is! List) throw const FormatException();
+      return results
+          .map((result) => _item(result, kind))
+          .whereType<TmdbTrendingItem>()
+          .toList();
+    } on TmdbException {
+      rethrow;
+    } on TimeoutException {
+      throw const TmdbException(
+        'TMDB took too long to respond. Please try again.',
+      );
+    } catch (_) {
+      throw TmdbException(
+        recommendation
+            ? 'Unable to load TMDB recommendations. Check your connection and try again.'
+            : 'Unable to load TMDB titles. Check your connection and try again.',
+      );
+    }
+  }
+
   TmdbTrendingItem? _item(Object? value, MediaKind kind) {
     if (value is! Map) return null;
     final movie = kind == MediaKind.movie;
@@ -221,6 +391,7 @@ class TmdbApi {
     final score = (value['vote_average'] as num?)?.toDouble();
     return TmdbTrendingItem(
       titles,
+      tmdbId: (value['id'] as num?)?.toInt(),
       firstAired: dated == null || dated.isEmpty
           ? null
           : DateTime.tryParse(dated),
@@ -248,3 +419,10 @@ String normalizeMediaTitle(String value) => value
     .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
     .trim()
     .replaceAll(RegExp(r'\s+'), ' ');
+
+/// A catalogue title suitable for a TMDB text search, without a provider's
+/// trailing `(2026)` or `[2026]` disambiguator.
+String mediaSearchTitle(String value) => value
+    .trim()
+    .replaceFirst(RegExp(r'\s*[\[(](?:19|20)\d{2}[\])]\s*$'), '')
+    .trim();

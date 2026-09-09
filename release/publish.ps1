@@ -222,17 +222,17 @@ try {
 
     #Kept for copies installed before releases were zipped, which still ask
     #for the plain package.
-    # Invoke-Step 'Uploading app-release.apk' {
-    #     az storage blob upload `
-    #         --account-name $account `
-    #         --container-name $container `
-    #         --name iptv/app-release.apk `
-    #         --file $apkPath `
-    #         --content-type application/vnd.android.package-archive `
-    #         --overwrite `
-    #         --auth-mode key `
-    #         --only-show-errors
-    # }
+    Invoke-Step 'Uploading app-release.apk' {
+        az storage blob upload `
+            --account-name $account `
+            --container-name $container `
+            --name iptv/app-release.apk `
+            --file $apkPath `
+            --content-type application/vnd.android.package-archive `
+            --overwrite `
+            --auth-mode key `
+            --only-show-errors
+    }
 
     Invoke-Step 'Uploading version.json' {
         az storage blob upload `

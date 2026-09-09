@@ -18,6 +18,7 @@ import 'remote_search_field.dart';
 import 'settings_screen.dart';
 import 'system_channel.dart';
 import 'tmdb_api.dart';
+import 'tmdb_recommendations.dart';
 import 'xtream_api.dart';
 import 'xtream_login_dialog.dart';
 
@@ -25,6 +26,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   final preferences = await SharedPreferences.getInstance();
+  final library = Library(preferences);
   var tmdbCredentials = const TmdbCredentials();
   try {
     tmdbCredentials = TmdbCredentials.fromEnv(
@@ -34,9 +36,7 @@ Future<void> main() async {
     // The ignored local file is optional; build-time defines remain useful
     // for automated builds that do not keep a workspace credential file.
   }
-  runApp(
-    IptvApp(library: Library(preferences), tmdbCredentials: tmdbCredentials),
-  );
+  runApp(IptvApp(library: library, tmdbCredentials: tmdbCredentials));
 }
 
 /// Everything the video surface needs, gathered so the builder below stays
@@ -109,6 +109,7 @@ class IptvApp extends StatelessWidget {
     this.playbackBuilder,
     this.infoLoader,
     this.trendingLoader,
+    this.recommendationLoader,
     this.tmdbCredentials = const TmdbCredentials(),
     this.updateDownloader,
     this.updateInstaller,
@@ -124,6 +125,7 @@ class IptvApp extends StatelessWidget {
   final PlaybackBuilder? playbackBuilder;
   final InfoLoader? infoLoader;
   final TrendingLoader? trendingLoader;
+  final RecommendationLoader? recommendationLoader;
   final TmdbCredentials tmdbCredentials;
   final UpdateDownloader? updateDownloader;
   final Future<bool> Function(String path)? updateInstaller;
@@ -172,6 +174,7 @@ class IptvApp extends StatelessWidget {
       playbackBuilder: playbackBuilder,
       infoLoader: infoLoader,
       trendingLoader: trendingLoader,
+      recommendationLoader: recommendationLoader,
       tmdbCredentials: tmdbCredentials,
       updateDownloader: updateDownloader,
       updateInstaller: updateInstaller,
@@ -190,6 +193,7 @@ class HomeScreen extends StatefulWidget {
     this.playbackBuilder,
     this.infoLoader,
     this.trendingLoader,
+    this.recommendationLoader,
     this.tmdbCredentials = const TmdbCredentials(),
     this.updateDownloader,
     this.updateInstaller,
@@ -205,6 +209,7 @@ class HomeScreen extends StatefulWidget {
   final PlaybackBuilder? playbackBuilder;
   final InfoLoader? infoLoader;
   final TrendingLoader? trendingLoader;
+  final RecommendationLoader? recommendationLoader;
   final TmdbCredentials tmdbCredentials;
   final UpdateDownloader? updateDownloader;
   final Future<bool> Function(String path)? updateInstaller;
@@ -220,7 +225,10 @@ const kindLabelTv = 'TV';
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _trendingGroup = '\u0000tmdb-trending';
+  static const _recommendedGroup = '\u0000tmdb-recommended';
   final _search = TextEditingController();
+  late final TmdbRecommendations _recommendations;
+  RecommendationSort _recommendationSort = RecommendationSort.newest;
 
   /// The title bar is deliberately shallow so the catalogue starts as near the
   /// top of a television screen as it can. Its buttons drop the app's usual
@@ -305,6 +313,8 @@ class _HomeScreenState extends State<HomeScreen> {
   /// the failure overlay cannot be reached by a remote.
   bool _playerError = false;
   int _retryToken = 0;
+  bool _watchedThresholdReached = false;
+  bool _watchedBeforePlayback = false;
 
   /// When the player last closed. Back is easy to press twice on a remote, and
   /// the second press would otherwise land on the browser behind and close it,
@@ -362,6 +372,15 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _recommendations = TmdbRecommendations(
+      library: widget.library,
+      credentials: widget.tmdbCredentials,
+      loader: widget.recommendationLoader,
+    );
+    _recommendationSort =
+        RecommendationSort.values
+            .asNameMap()[widget.library.recommendationSort] ??
+        RecommendationSort.newest;
     FocusManager.instance.addListener(_trackFocus);
     // The channel list opens with the app, and takes the focus, unless the
     // viewer has turned that off in Settings.
@@ -406,6 +425,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _playerFocus.dispose();
     _playerCloseFocus.dispose();
     _playbackController.dispose();
+    _recommendations.dispose();
     super.dispose();
   }
 
@@ -453,6 +473,7 @@ class _HomeScreenState extends State<HomeScreen> {
           account: account,
         ),
       );
+      _recommendationsCatalogueChanged();
       if (!automatic && mounted) {
         _message('Catalogue refreshed: ${result.channels.length} items.');
       }
@@ -638,7 +659,7 @@ class _HomeScreenState extends State<HomeScreen> {
         (
           'Mark as watched',
           Icons.check_circle_rounded,
-          () => _persist(library.markWatched(channel.url)),
+          () => unawaited(_markWatched(channel, series: favoriteTarget)),
         ),
       if (trackable && watched)
         (
@@ -661,13 +682,7 @@ class _HomeScreenState extends State<HomeScreen> {
         (
           'Mark all up to here as watched',
           Icons.playlist_add_check_rounded,
-          () => _persist(
-            library.markManyWatched(
-              _episodes!
-                  .take(_episodeIndexOf(channel) + 1)
-                  .map((episode) => episode.url),
-            ),
-          ),
+          () => unawaited(_markEpisodesThrough(channel)),
         ),
       (
         _episodeIndexOf(channel) >= 0
@@ -697,6 +712,30 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     chosen?.call();
+  }
+
+  Future<void> _markWatched(Channel channel, {Channel? series}) async {
+    await _persist(widget.library.markWatched(channel.url));
+    _recommendations.invalidate();
+    if (_group == _recommendedGroup) {
+      unawaited(_recommendations.load(_kind, force: true));
+    }
+  }
+
+  Future<void> _markEpisodesThrough(Channel channel) async {
+    final episodes = _episodes;
+    final series = _series;
+    if (episodes == null || series == null) return;
+    final index = _episodeIndexOf(channel);
+    if (index < 0) return;
+    final watched = episodes.take(index + 1).toList();
+    await _persist(
+      widget.library.markManyWatched(watched.map((episode) => episode.url)),
+    );
+    _recommendations.invalidate();
+    if (_group == _recommendedGroup) {
+      unawaited(_recommendations.load(_kind, force: true));
+    }
   }
 
   /// What to show beside the browser for [channel]: a live channel has no
@@ -731,10 +770,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (account != null &&
           channel.streamId != null &&
           channel.metadata['episode'] != 'true') {
-        final reported = await XtreamApi(client).videoFrameRate(
-          account,
-          channel,
-        );
+        final reported = await XtreamApi(
+          client,
+        ).videoFrameRate(account, channel);
         if (reported != null) return reported;
       }
       return await fetchHlsFrameRate(client, channel.url, channel.headers);
@@ -881,6 +919,8 @@ class _HomeScreenState extends State<HomeScreen> {
           : null;
       if (_selectedSeries != null) _episodeReturnUrl = channel.url;
       _resumeAt = widget.library.resumePoint(channel.url);
+      _watchedBeforePlayback = widget.library.isWatched(channel.url);
+      _watchedThresholdReached = false;
       _endReorder();
     });
     _setImmersive(true);
@@ -944,11 +984,20 @@ class _HomeScreenState extends State<HomeScreen> {
     _controlsTimer = null;
     final browserOffset = _playerBrowserOffset;
     final episodeOffset = _playerEpisodeOffset;
+    final channel = _selected;
+    final series = _selectedSeries;
+    final newlyWatched =
+        channel != null &&
+        channel.kind == MediaKind.movie &&
+        !_watchedBeforePlayback &&
+        _watchedThresholdReached;
     setState(() {
       _selected = null;
       _selectedSeries = null;
       _resumeAt = null;
       _playerError = false;
+      _watchedThresholdReached = false;
+      _watchedBeforePlayback = false;
       // The view behind the player is rebuilt from scratch, so it has to be
       // told which row the viewer came out of.
       _markBrowserRestore();
@@ -959,6 +1008,9 @@ class _HomeScreenState extends State<HomeScreen> {
     // Playback hands the display back to the system as it shuts down, which
     // undoes the rate chosen for the menus.
     unawaited(_applyAppRefreshRate());
+    if (newlyWatched) {
+      unawaited(_markWatched(channel, series: series));
+    }
     // Hand focus back to whichever view is behind the player.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1225,6 +1277,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _search.clear();
       });
       await _persist(widget.library.replace(channels, name));
+      _recommendationsCatalogueChanged();
       _message('${channels.length} channels imported.');
     } on FormatException catch (error) {
       _message(error.message);
@@ -1264,6 +1317,7 @@ class _HomeScreenState extends State<HomeScreen> {
           account: result.account,
         ),
       );
+      _recommendationsCatalogueChanged();
       final parts = [
         '${result.countOf(MediaKind.live)} live',
         if (result.countOf(MediaKind.movie) > 0)
@@ -1274,6 +1328,13 @@ class _HomeScreenState extends State<HomeScreen> {
       _message('Imported ${parts.join(', ')}.');
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _recommendationsCatalogueChanged() {
+    _recommendations.invalidate();
+    if (_group == _recommendedGroup) {
+      unawaited(_recommendations.load(_kind, force: true));
     }
   }
 
@@ -1347,7 +1408,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: widget.library,
+    listenable: Listenable.merge([widget.library, _recommendations]),
     builder: (context, _) => PopScope(
       // Every Back is handled so the root screen can require confirmation.
       canPop: false,
@@ -1843,8 +1904,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _selectGroup(String? group) async {
     setState(() => _group = group);
-    if (group != _trendingGroup || _trending.containsKey(_kind)) return;
-    await _loadTrending(_kind);
+    if (group == _trendingGroup && !_trending.containsKey(_kind)) {
+      await _loadTrending(_kind);
+    } else if (group == _recommendedGroup) {
+      await _recommendations.load(_kind);
+    }
   }
 
   Future<void> _loadTrending(MediaKind kind) async {
@@ -1902,9 +1966,8 @@ class _HomeScreenState extends State<HomeScreen> {
   /// catalogue is built on.
   Channel _scored(Channel channel) {
     if (channel.rating != null) return channel;
-    final rating = _trendingRatings[channel.kind]?[normalizeMediaTitle(
-      channel.name,
-    )];
+    final rating =
+        _trendingRatings[channel.kind]?[normalizeMediaTitle(channel.name)];
     return rating == null ? channel : channel.withRating(rating);
   }
 
@@ -1950,6 +2013,18 @@ class _HomeScreenState extends State<HomeScreen> {
       'No TV series in this library. Sign in with Xtream Codes to import a '
           'series catalogue.',
   };
+
+  String get _recommendationEmptyMessage {
+    if (!_recommendations.configured) {
+      return 'TMDB access has not been configured for this build.';
+    }
+    if (!_recommendations.hasSources(_kind)) {
+      return _kind == MediaKind.movie
+          ? 'Watch a movie to start getting recommendations.'
+          : 'Watch an episode to start getting recommendations.';
+    }
+    return 'TMDB has no direct recommendations currently available in your IPTV library.';
+  }
 
   /// The episodes of one series, drilled into from the Series catalogue.
   Widget _seriesBrowser(Channel series, {required bool sideBySide}) {
@@ -2104,12 +2179,15 @@ class _HomeScreenState extends State<HomeScreen> {
     final kindChannels = library.channelsOfKind(_kind);
     final filteredChannels = _group == _trendingGroup
         ? _trendingChannels(kindChannels)
+        : _group == _recommendedGroup
+        ? _recommendations.forKind(_kind, sort: _recommendationSort)
         : kindChannels;
     final visible = filteredChannels
         .where(
           (channel) =>
               (_group == null ||
                   _group == _trendingGroup ||
+                  _group == _recommendedGroup ||
                   channel.group == _group) &&
               (channel.name.toLowerCase().contains(query) ||
                   channel.group.toLowerCase().contains(query)),
@@ -2140,15 +2218,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 // whatever the category has narrowed the list to. The dropdown
                 // carries no floating label, which the focus ring drawn around
                 // the field would sit straight over.
-                if (groups.isNotEmpty ||
-                    (_trendingAvailable && _kind != MediaKind.live))
+                if (groups.isNotEmpty || _kind != MediaKind.live)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: FocusRing(
                       child: DropdownButtonFormField<String>(
                         key: ValueKey(_group),
                         initialValue:
-                            groups.contains(_group) || _group == _trendingGroup
+                            groups.contains(_group) ||
+                                _group == _trendingGroup ||
+                                _group == _recommendedGroup
                             ? _group
                             : null,
                         isExpanded: true,
@@ -2163,6 +2242,11 @@ class _HomeScreenState extends State<HomeScreen> {
                               value: _trendingGroup,
                               child: Text('Trending this week'),
                             ),
+                          if (_kind != MediaKind.live)
+                            const DropdownMenuItem<String>(
+                              value: _recommendedGroup,
+                              child: Text('Recommended'),
+                            ),
                           ...groups.map(
                             (group) => DropdownMenuItem(
                               value: group,
@@ -2174,6 +2258,38 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ],
                         onChanged: _selectGroup,
+                      ),
+                    ),
+                  ),
+                if (_group == _recommendedGroup)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: FocusRing(
+                      child: DropdownButtonFormField<RecommendationSort>(
+                        key: const Key('recommendation-sort'),
+                        initialValue: _recommendationSort,
+                        isExpanded: true,
+                        decoration: const InputDecoration(isDense: true),
+                        items: const [
+                          DropdownMenuItem(
+                            value: RecommendationSort.newest,
+                            child: Text('Newest'),
+                          ),
+                          DropdownMenuItem(
+                            value: RecommendationSort.mostRecommended,
+                            child: Text('Most recommended'),
+                          ),
+                        ],
+                        onChanged: (sort) {
+                          if (sort != null) {
+                            setState(() => _recommendationSort = sort);
+                            unawaited(
+                              _persist(
+                                widget.library.setRecommendationSort(sort.name),
+                              ),
+                            );
+                          }
+                        },
                       ),
                     ),
                   ),
@@ -2224,6 +2340,42 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           )
+        else if (_group == _recommendedGroup && _recommendations.loading(_kind))
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (_group == _recommendedGroup &&
+            _recommendations.error(_kind) != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _recommendations.error(_kind)!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextButton.icon(
+                      key: const Key('retry-recommendations'),
+                      onPressed: () =>
+                          _recommendations.load(_kind, force: true),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
         else if (visible.isEmpty)
           SliverFillRemaining(
             hasScrollBody: false,
@@ -2235,6 +2387,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ? _emptyKindMessage
                       : _group == _trendingGroup
                       ? 'None of this week’s TMDB trending titles are in your library.'
+                      : _group == _recommendedGroup
+                      ? _recommendationEmptyMessage
                       : 'Nothing matches. Try another search or category.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Colors.white70, height: 1.5),
@@ -2252,6 +2406,9 @@ class _HomeScreenState extends State<HomeScreen> {
               final active = _selected?.url == channel.url;
               return ChannelTile(
                 channel: channel,
+                subtitle: _group == _recommendedGroup
+                    ? _recommendations.subtitleFor(_kind, channel)
+                    : null,
                 selected: active,
                 favorite: library.isFavorite(channel.url),
                 autofocus: index == 0 && _restoreBrowserUrl == null,
@@ -2419,6 +2576,11 @@ class _HomeScreenState extends State<HomeScreen> {
             // playback with a message.
             void report(Duration position, Duration duration) {
               _resumeAt = position;
+              if (duration > Duration.zero &&
+                  position.inMilliseconds / duration.inMilliseconds >=
+                      watchedFraction) {
+                _watchedThresholdReached = true;
+              }
               unawaited(
                 widget.library
                     .recordProgress(channel.url, position, duration)
