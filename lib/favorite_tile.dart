@@ -10,9 +10,15 @@ class ChannelLogo extends StatelessWidget {
     required this.channel,
     this.size = 34,
     this.label,
+    this.fit = BoxFit.contain,
   });
   final Channel channel;
   final double size;
+
+  /// How the artwork meets the space it is given. Fitted inside it by
+  /// default; a card that wants the picture edge to edge asks for
+  /// [BoxFit.cover] and accepts the crop that comes with it.
+  final BoxFit fit;
 
   /// Written under the icon where there is no artwork — an episode's `S01E02`,
   /// which providers seldom illustrate — so the space says something.
@@ -44,7 +50,7 @@ class ChannelLogo extends StatelessWidget {
     if (channel.logo == null) return fallback;
     return Image.network(
       channel.logo!,
-      fit: BoxFit.contain,
+      fit: fit,
       errorBuilder: (_, _, _) => fallback,
     );
   }
@@ -154,16 +160,16 @@ class _FavoriteTileState extends State<FavoriteTile> {
     if (widget.moving && widget.index != oldWidget.index) _reveal();
   }
 
+  /// Brings the tile into view, moving each viewport above it only as far as
+  /// it has to. In the home screen's favourites row the tile is tall enough
+  /// that centring it would push the heading off the top of the screen.
   void _reveal() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        Scrollable.ensureVisible(
-          context,
-          alignment: 0.5,
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
-        );
-      }
+      if (!mounted) return;
+      context.findRenderObject()?.showOnScreen(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
     });
   }
 
@@ -182,11 +188,14 @@ class _FavoriteTileState extends State<FavoriteTile> {
       key == LogicalKeyboardKey.select ||
       key == LogicalKeyboardKey.space;
 
+  /// Up and down move a tile by a whole row. A single-row layout — the
+  /// favourites row on the home screen — has no row above or below to move
+  /// it to, so they mean nothing there rather than repeating left and right.
   int? _delta(LogicalKeyboardKey key) => switch (key) {
     LogicalKeyboardKey.arrowLeft => -1,
     LogicalKeyboardKey.arrowRight => 1,
-    LogicalKeyboardKey.arrowUp => -widget.columns,
-    LogicalKeyboardKey.arrowDown => widget.columns,
+    LogicalKeyboardKey.arrowUp => widget.columns > 1 ? -widget.columns : null,
+    LogicalKeyboardKey.arrowDown => widget.columns > 1 ? widget.columns : null,
     _ => null,
   };
 

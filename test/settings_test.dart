@@ -36,6 +36,12 @@ void main() {
   Future<void> openSettings(WidgetTester tester, Widget app) async {
     await tester.pumpWidget(app);
     await tester.pumpAndSettle();
+    // Settings sits in the home screen's heading, so the catalogue — which
+    // opens with the app — is closed before reaching for it.
+    if (find.byKey(const Key('browser-close')).evaluate().isNotEmpty) {
+      await tester.tap(find.byKey(const Key('browser-close')));
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.byKey(const Key('settings-button')));
     await tester.pumpAndSettle();
   }

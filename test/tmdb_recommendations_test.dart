@@ -298,8 +298,10 @@ void main() {
     expect(find.text('#6'), findsNothing);
     expect(find.textContaining('Connect'), findsNothing);
 
-    // Not interested takes the row out of the list for good.
-    await tester.longPress(find.text(result.name));
+    // Not interested takes the row out of the list for good. The row itself,
+    // rather than its name: the home's recommended row shows the same title
+    // beside the browser.
+    await tester.longPress(find.byKey(ValueKey('channel-${result.url}')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Not interested'));
     await tester.pumpAndSettle();
@@ -460,8 +462,10 @@ void main() {
     await tester.tap(find.text('Recommended Movies').last);
     await tester.pumpAndSettle();
 
-    // Films are recommended by the films watched, and nothing else.
-    expect(seeded.last, ['Seed Film']);
+    // Films are recommended by the films watched, and nothing else. The home
+    // rows ask for both lists, so this is one of the requests rather than
+    // necessarily the last.
+    expect(seeded, contains(equals(['Seed Film'])));
     expect(find.byKey(ValueKey('channel-${film.url}')), findsOneWidget);
     expect(find.byKey(ValueKey('channel-${documentary.url}')), findsNothing);
 
@@ -470,7 +474,7 @@ void main() {
     await tester.tap(find.text('Recommended Documentaries').last);
     await tester.pumpAndSettle();
 
-    expect(seeded.last, ['Seed Doc']);
+    expect(seeded, contains(equals(['Seed Doc'])));
     expect(find.byKey(ValueKey('channel-${documentary.url}')), findsOneWidget);
     expect(find.byKey(ValueKey('channel-${film.url}')), findsNothing);
   });

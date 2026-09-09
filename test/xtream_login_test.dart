@@ -59,6 +59,10 @@ void main() {
               },
         ),
       );
+      // The + menu sits in the home screen's heading, so the catalogue that
+      // opens with the app is closed before reaching for it.
+      await tester.tap(find.byKey(const Key('browser-close')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Add channels'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Xtream Codes login'));

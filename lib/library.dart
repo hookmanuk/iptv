@@ -330,6 +330,61 @@ class Library extends ChangeNotifier {
     ];
   }
 
+  /// Series part-way through: something of them is watched, or an episode is
+  /// mid-play, and something is left. Most recently watched first.
+  ///
+  /// A series answers for itself here rather than through its episodes: what
+  /// is left of one is a list to pick from, and its card opens on the episode
+  /// to watch next. Only a series that has been opened is known, since those
+  /// are the ones whose episodes were recorded.
+  List<Channel> inProgressSeries() {
+    final series = _channelsOfKind(MediaKind.series);
+    return [for (final url in _startedSeries()) ?series[url]];
+  }
+
+  /// What there is to carry on with, of every kind at once and in one order of
+  /// recency: films left part-way through, and the series behind every episode
+  /// watched or left part-way through. The home screen's queue is a single one
+  /// rather than one per catalogue.
+  List<Channel> inProgressAny() {
+    final films = _channelsOfKind(MediaKind.movie);
+    final series = _channelsOfKind(MediaKind.series);
+    final seriesOfEpisode = _seriesOfEpisode();
+    final seen = <String>{};
+    return [
+      for (final url in _progress.keys.toList().reversed)
+        if (seriesOfEpisode[url] case final seriesUrl?) ...[
+          // One entry per series, wherever in it the viewer has reached.
+          if (seen.add(seriesUrl) && !isSeriesWatched(seriesUrl))
+            ?series[seriesUrl],
+        ] else if (_partWatched(url))
+          ?films[url],
+    ];
+  }
+
+  /// The series with something watched of them and something left, most
+  /// recently watched first.
+  Iterable<String> _startedSeries() sync* {
+    final seriesOfEpisode = _seriesOfEpisode();
+    final seen = <String>{};
+    for (final url in _progress.keys.toList().reversed) {
+      final seriesUrl = seriesOfEpisode[url];
+      if (seriesUrl == null || !seen.add(seriesUrl)) continue;
+      if (!isSeriesWatched(seriesUrl)) yield seriesUrl;
+    }
+  }
+
+  /// Which series each known episode belongs to, by URL.
+  Map<String, String> _seriesOfEpisode() => {
+    for (final entry in _seriesEpisodes.entries)
+      for (final episode in entry.value) episode: entry.key,
+  };
+
+  Map<String, Channel> _channelsOfKind(MediaKind kind) => {
+    for (final channel in channels)
+      if (channel.kind == kind) channel.url: channel,
+  };
+
   bool _partWatched(String url) {
     final progress = _progress[url];
     return progress != null &&

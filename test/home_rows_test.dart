@@ -1,0 +1,440 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:iptv/channel.dart';
+import 'package:iptv/library.dart';
+import 'package:iptv/main.dart';
+import 'package:iptv/tmdb_api.dart';
+import 'package:iptv/tmdb_recommendations.dart';
+import 'package:iptv/xtream_api.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// The home screen: one horizontally scrolling row per list, filtered as a
+/// whole by the kind switch above them.
+void main() {
+  /// A widget test's clock does not drive a real isolate, so the
+  /// recommendation matching runs here for the duration of one.
+  void matchOnThisIsolate() {
+    final onIsolate = TmdbRecommendations.runner;
+    TmdbRecommendations.runner = <T>(T Function() work) async => work();
+    addTearDown(() => TmdbRecommendations.runner = onIsolate);
+  }
+
+  const live = Channel(
+    name: 'World News',
+    url: 'https://example.com/live/1.ts',
+  );
+  const seedFilm = Channel(
+    name: 'Seed Film (2020)',
+    url: 'https://example.com/movie/seed.mkv',
+    group: 'Drama',
+    kind: MediaKind.movie,
+    metadata: {'tmdbId': '10'},
+  );
+  const seedDocumentary = Channel(
+    name: 'Seed Doc (2019)',
+    url: 'https://example.com/movie/seed-doc.mkv',
+    group: 'Documentaries',
+    kind: MediaKind.movie,
+    metadata: {'tmdbId': '11'},
+  );
+  const film = Channel(
+    name: 'A Film (2025)',
+    url: 'https://example.com/movie/1.mkv',
+    group: 'Drama',
+    kind: MediaKind.movie,
+    metadata: {'tmdbId': '20'},
+  );
+  const documentary = Channel(
+    name: 'A Deep Dive (2024)',
+    url: 'https://example.com/movie/2.mkv',
+    group: 'Documentaries',
+    kind: MediaKind.movie,
+    metadata: {'tmdbId': '21'},
+  );
+  const seriesChannel = Channel(
+    name: 'A Series',
+    url: 'https://example.com/series/12',
+    group: 'Comedy',
+    kind: MediaKind.series,
+    seriesId: '12',
+  );
+  const episode = Channel(
+    name: '1. Pilot',
+    url: 'https://example.com/series/10.mkv',
+    group: 'Season 1',
+    kind: MediaKind.movie,
+    metadata: {'episode': 'true'},
+  );
+  const secondEpisode = Channel(
+    name: '2. Follow up',
+    url: 'https://example.com/series/11.mkv',
+    group: 'Season 1',
+    kind: MediaKind.movie,
+    metadata: {'episode': 'true'},
+  );
+  const account = XtreamAccount(
+    server: 'https://example.com/',
+    username: 'user',
+    password: 'pass',
+  );
+
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  Future<Library> libraryWith() async {
+    final store = Library(await SharedPreferences.getInstance());
+    await store.replace(
+      const [live, seedFilm, seedDocumentary, film, documentary, seriesChannel],
+      'example.com',
+      account: account,
+    );
+    // The rows are the home screen, so these tests start on it rather than on
+    // the catalogue the app otherwise opens with.
+    await store.setBrowserOnStart(false);
+    return store;
+  }
+
+  /// The app with both TMDB lists answered from fixtures: trending carries the
+  /// film and the documentary, and recommendations come from what was watched.
+  Widget appWith(Library store) => IptvApp(
+    library: store,
+    seriesLoader: (_, _) async => const [episode, secondEpisode],
+    infoLoader: (_, channel) async =>
+        MediaInfo(plot: 'All about ${channel.name}.'),
+    // media_kit has no native player under a test binding, so the video
+    // surface is stubbed out.
+    playbackBuilder: (_) => const SizedBox.shrink(),
+    trendingLoader: (kind) async => kind == MediaKind.movie
+        ? const [
+            TmdbTrendingItem({'a film'}),
+            TmdbTrendingItem({'a deep dive'}),
+          ]
+        : const [
+            TmdbTrendingItem({'a series'}),
+          ],
+    recommendationLoader: (kind, sources) async => kind == MediaKind.movie
+        ? [
+            const TmdbTrendingItem({'a film'}, tmdbId: 20),
+            const TmdbTrendingItem({'a deep dive'}, tmdbId: 21),
+          ]
+        : const [],
+  );
+
+  /// A row's heading. The rows below the fold are built but not painted, so
+  /// the offstage ones count: what is on the home screen is the question, not
+  /// what is on the screen without scrolling.
+  Finder rowTitled(String title) => find.text(title, skipOffstage: false);
+
+  testWidgets('the home screen carries a row for each list', (tester) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.toggleFavorite(live);
+    // Watched, so it seeds the recommendations; part-way through a series
+    // episode, so In Progress has something of each kind.
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    await store.rememberSeriesEpisodes(seriesChannel.url, const [episode]);
+    await store.recordProgress(
+      episode.url,
+      const Duration(minutes: 20),
+      const Duration(hours: 1),
+    );
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    expect(rowTitled('FAVOURITES'), findsOneWidget);
+    expect(rowTitled('IN PROGRESS'), findsOneWidget);
+    expect(rowTitled('TRENDING TV'), findsOneWidget);
+    expect(rowTitled('TRENDING MOVIES'), findsOneWidget);
+    expect(rowTitled('TRENDING DOCUMENTARIES'), findsOneWidget);
+    expect(rowTitled('RECOMMENDED MOVIES'), findsOneWidget);
+    expect(rowTitled('RECOMMENDED DOCUMENTARIES'), findsOneWidget);
+    // Nothing has been watched of the series catalogue, so there is nothing
+    // to recommend TV from and the row is left out rather than shown empty.
+    expect(rowTitled('RECOMMENDED TV'), findsNothing);
+
+    // Each row holds the cards that belong in it, and only those: a film that
+    // is trending is not in the documentaries row.
+    expect(
+      find.byKey(const ValueKey('card-${'https://example.com/movie/1.mkv'}')),
+      findsWidgets,
+    );
+    // A series carries on as itself rather than as the episode that is
+    // part-way through, since what is left of one is an episode to pick.
+    expect(
+      find.byKey(const ValueKey('card-${'https://example.com/series/12'}')),
+      findsWidgets,
+    );
+    expect(
+      find.byKey(
+        const ValueKey('card-${'https://example.com/series/10.mkv'}'),
+        skipOffstage: false,
+      ),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('favorite-${'https://example.com/live/1.ts'}')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the kind filter narrows every row, not only the favourites', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.toggleFavorite(live);
+    await store.toggleFavorite(seriesChannel);
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+
+    expect(rowTitled('TRENDING MOVIES'), findsOneWidget);
+    expect(rowTitled('TRENDING DOCUMENTARIES'), findsOneWidget);
+    expect(rowTitled('TRENDING TV'), findsNothing);
+    // No film is starred, so the favourites row keeps its heading and says so.
+    expect(rowTitled('FAVOURITES'), findsOneWidget);
+    expect(find.text('No favourites of this kind.'), findsOneWidget);
+
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+
+    expect(rowTitled('TRENDING TV'), findsOneWidget);
+    expect(rowTitled('TRENDING MOVIES'), findsNothing);
+    expect(rowTitled('TRENDING DOCUMENTARIES'), findsNothing);
+    expect(rowTitled('RECOMMENDED MOVIES'), findsNothing);
+    expect(find.text('A Series'), findsWidgets);
+
+    await tester.tap(find.text('Live'));
+    await tester.pumpAndSettle();
+
+    // Live has no TMDB equivalent, so the favourites are all it leaves.
+    expect(rowTitled('TRENDING TV'), findsNothing);
+    expect(rowTitled('IN PROGRESS'), findsNothing);
+    expect(find.text('World News'), findsOneWidget);
+  });
+
+  testWidgets('marking an episode watched leaves every row in place', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    await store.rememberSeriesEpisodes(seriesChannel.url, const [episode]);
+    await store.recordProgress(
+      episode.url,
+      const Duration(minutes: 20),
+      const Duration(hours: 1),
+    );
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(
+      const ValueKey('card-${'https://example.com/series/10.mkv'}'),
+    );
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    await tester.longPress(card);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark as watched'));
+    await tester.pumpAndSettle();
+
+    expect(store.isWatched(episode.url), isTrue);
+    // Watching something drops the stored recommendations, which used to take
+    // every row drawn from them off the screen for good.
+    expect(rowTitled('TRENDING DOCUMENTARIES'), findsOneWidget);
+    expect(rowTitled('TRENDING TV'), findsOneWidget);
+    expect(rowTitled('RECOMMENDED MOVIES'), findsOneWidget);
+    expect(rowTitled('RECOMMENDED DOCUMENTARIES'), findsOneWidget);
+    // One episode of six watched leaves the series part-way through, so it
+    // stays in the queue — as the series, not as the episode just finished.
+    expect(rowTitled('IN PROGRESS'), findsOneWidget);
+  });
+
+  testWidgets('Browse All opens the sidebar and the close button hides it', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Browse All'), findsOneWidget);
+    expect(find.byKey(const Key('kind-switch')), findsNothing);
+
+    await tester.tap(find.text('Browse All'));
+    await tester.pumpAndSettle();
+
+    // The catalogue is showing, so the button that opens it stands down and
+    // the ✕ beside its Live/Movies/TV switch is the way back.
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
+    expect(find.text('Browse All'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('browser-close')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('kind-switch')), findsNothing);
+    expect(find.text('Browse All'), findsOneWidget);
+  });
+
+  testWidgets('the heading scrolls away with the rows', (tester) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.toggleFavorite(live);
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    final favourites = find.text('FAVOURITES');
+    final before = tester.getTopLeft(favourites).dy;
+    await tester.drag(favourites, const Offset(0, -220));
+    await tester.pumpAndSettle();
+
+    // The heading is part of the scrolling content rather than a bar over it,
+    // so running down the rows takes it off the top altogether.
+    expect(find.byKey(const Key('settings-button')), findsNothing);
+    expect(find.text('Browse All'), findsNothing);
+    expect(tester.getTopLeft(favourites).dy, lessThan(before));
+  });
+
+  testWidgets('a film card shows its details, with Play focused', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    final card = find
+        .byKey(const ValueKey('card-${'https://example.com/movie/1.mkv'}'))
+        .first;
+    // Rows are built a screenful either side of what is on show, so the card
+    // is scrolled into view before it is pressed.
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+
+    // The details take the screen: what the film is, and the one thing to do
+    // with it, ready for the remote's OK button.
+    expect(rowTitled('TRENDING MOVIES'), findsNothing);
+    expect(find.text('MOVIE INFO'), findsOneWidget);
+    expect(find.text(film.name), findsWidgets);
+    expect(find.text('All about ${film.name}.'), findsOneWidget);
+    expect(
+      Focus.of(
+        tester.element(
+          find.descendant(
+            of: find.byKey(const Key('detail-play')),
+            matching: find.text('Play'),
+          ),
+        ),
+      ).hasPrimaryFocus,
+      isTrue,
+    );
+
+    await tester.tap(find.byKey(const Key('detail-play')));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close player'), findsOneWidget);
+    expect(find.text(film.name), findsWidgets);
+  });
+
+  testWidgets('a series card shows its details beside its episodes', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await tester.binding.setSurfaceSize(const Size(1400, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    final card = find
+        .byKey(const ValueKey('card-${'https://example.com/series/12'}'))
+        .first;
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+
+    expect(find.text('SERIES INFO'), findsOneWidget);
+    // The same episode list the catalogue drills into, beside the details.
+    expect(
+      find.byKey(
+        const ValueKey('channel-${'https://example.com/series/10.mkv'}'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey('channel-${'https://example.com/series/11.mkv'}'),
+      ),
+      findsOneWidget,
+    );
+    // A series is a folder, so there is nothing to play from the details.
+    expect(find.byKey(const Key('detail-play')), findsNothing);
+
+    // An episode plays from there, and Back returns to the rows.
+    await tester.tap(
+      find.byKey(
+        const ValueKey('channel-${'https://example.com/series/10.mkv'}'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close player'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close player'));
+    await tester.pumpAndSettle();
+    expect(find.text('SERIES INFO'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('detail-back')));
+    await tester.pumpAndSettle();
+    expect(find.text('SERIES INFO'), findsNothing);
+    expect(rowTitled('FAVOURITES'), findsOneWidget);
+  });
+
+  testWidgets('a live card plays straight away', (tester) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.toggleFavorite(live);
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byKey(const ValueKey('favorite-${'https://example.com/live/1.ts'}')),
+    );
+    await tester.pumpAndSettle();
+
+    // A live channel has nothing worth describing, so it opens in the player.
+    expect(find.byTooltip('Close player'), findsOneWidget);
+    expect(find.text('MOVIE INFO'), findsNothing);
+  });
+}

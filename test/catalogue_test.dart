@@ -321,7 +321,7 @@ void main() {
     expect(Focus.of(tester.element(favorites.first)).hasPrimaryFocus, isTrue);
   });
 
-  testWidgets('the favourites filter narrows the grid to one kind', (
+  testWidgets('the home filter narrows the rows to one kind', (
     tester,
   ) async {
     final store = await libraryWith();
@@ -331,7 +331,11 @@ void main() {
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('favourites-filter')), findsOneWidget);
+    debugPrint('fav=${find.text('FAVOURITES').evaluate().length} '
+        'browse=${find.text('Browse All').evaluate().length} '
+        'settings=${find.byKey(const Key('settings-button')).evaluate().length} '
+        'kindswitch=${find.byKey(const Key('kind-switch')).evaluate().length}');
+    expect(find.byKey(const Key('home-filter')), findsOneWidget);
     expect(find.text('World News'), findsOneWidget);
     expect(find.text('A Series'), findsOneWidget);
 
@@ -425,7 +429,10 @@ void main() {
     await tester.tap(find.text('Movies'));
     await tester.pumpAndSettle();
 
-    expect(requested, [MediaKind.movie]);
+    // The home rows ask for both trending lists as the app comes up, and
+    // picking Movies in the browser reuses that answer rather than asking
+    // again.
+    expect(requested.where((kind) => kind == MediaKind.movie), hasLength(1));
     expect(find.text('Second Film (2026)'), findsOneWidget);
     expect(find.text('A Film'), findsOneWidget);
     final second = tester.getTopLeft(find.text('Second Film (2026)')).dy;
@@ -638,7 +645,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();
 
     expect(

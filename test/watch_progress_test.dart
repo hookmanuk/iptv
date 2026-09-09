@@ -550,9 +550,17 @@ void main() {
     await store.markManyWatched([list[0].url, list[1].url, list[2].url]);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();
-    expect(find.text('3/6 watched'), findsOneWidget);
+    // On the favourite's own card: half-watched, the series is also in the
+    // In Progress row, which says the same of it there.
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey('favorite-${series.url}')),
+        matching: find.text('3/6 watched'),
+      ),
+      findsOneWidget,
+    );
 
     // The count is remembered without asking the provider again.
     final restored = Library(store.preferences);
@@ -792,6 +800,18 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1000, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(IptvApp(library: store));
+      await tester.pumpAndSettle();
+      // Nothing is starred, so the rows open on In Progress further down the
+      // home screen and the heading has scrolled off the top with them.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('browser-toggle'), skipOffstage: false),
+        -300,
+        scrollable: find.byWidgetPredicate(
+          (widget) =>
+              widget is Scrollable &&
+              widget.axisDirection == AxisDirection.down,
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('browser-toggle')));
       await tester.pumpAndSettle();

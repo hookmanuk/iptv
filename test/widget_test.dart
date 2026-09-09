@@ -143,7 +143,7 @@ void main() {
     expect(find.byKey(const Key('kind-switch')), findsOneWidget);
     expect(find.text('Cinema'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('kind-switch')), findsNothing);
   });
@@ -187,7 +187,7 @@ void main() {
     // Starring a channel promotes it to the home view.
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();
     final tile = find.byKey(
       const ValueKey('favorite-https://example.com/news'),
@@ -223,7 +223,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(Focus.of(tester.element(row)).hasPrimaryFocus, isTrue);
 
-    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();
     expect(Focus.of(tester.element(favorite)).hasPrimaryFocus, isTrue);
   });
@@ -268,7 +268,7 @@ void main() {
     // Leave for the favourites and reach back across. With no row to land on
     // it is the Live/Movies/TV switch that takes the focus, which is the way
     // back out of a catalogue with nothing in it.
-    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
@@ -277,19 +277,36 @@ void main() {
     expect(focusedInside(const Key('kind-switch')), isTrue);
   });
 
-  testWidgets('a held Up stops at the top of the list, not in the title bar', (
+  testWidgets('a held Up stops at the rows, not in the heading', (
     tester,
   ) async {
     final store = await library();
-    await store.replace(const [
-      Channel(name: 'News', url: 'https://example.com/news'),
-      Channel(name: 'Sport', url: 'https://example.com/sport'),
-    ], 'Playlist');
+    const news = Channel(name: 'News', url: 'https://example.com/news');
+    const film = Channel(
+      name: 'A Film',
+      url: 'https://example.com/movie/7.mkv',
+      kind: MediaKind.movie,
+    );
+    await store.replace(const [news, film], 'Playlist');
+    await store.toggleFavorite(news);
+    // Part-way through, so the rows are Favourites and In Progress: a held Up
+    // has a row to travel through before it reaches the heading.
+    await store.recordProgress(
+      film.url,
+      const Duration(minutes: 20),
+      const Duration(hours: 1),
+    );
+    await store.setBrowserOnStart(false);
     await tester.binding.setSurfaceSize(const Size(1280, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-toggle')));
+
+    Focus.of(
+      tester.element(
+        find.byKey(const ValueKey('card-https://example.com/movie/7.mkv')),
+      ),
+    ).requestFocus();
     await tester.pumpAndSettle();
 
     // Held down, so every press lands within a few milliseconds of the last.
@@ -297,18 +314,17 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pump();
     }
-    expect(focusedInside(const Key('kind-switch')), isTrue);
     expect(focusedInside(const Key('browser-toggle')), isFalse);
 
     // Released and settled — real time has to pass, since that is what tells
-    // a hold from a press — and the title bar is a press away again.
+    // a hold from a press — and the heading is a press away again.
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 500)),
     );
     await tester.pump(const Duration(milliseconds: 500));
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pumpAndSettle();
-    expect(focusedInside(const Key('kind-switch')), isFalse);
+    expect(focusedInside(const Key('browser-toggle')), isTrue);
   });
 
   testWidgets('populated library fits a short landscape window', (
@@ -417,7 +433,7 @@ void main() {
     expect(searchNode.hasPrimaryFocus, isTrue);
   });
 
-  testWidgets('the title bar controls are reachable from the content', (
+  testWidgets('the heading controls are reachable from the content', (
     tester,
   ) async {
     final store = await library();
@@ -430,7 +446,7 @@ void main() {
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
-    // Focus starts on the first favourite; up has to reach the title bar.
+    // Focus starts on the first favourite; up has to reach the heading.
     expect(
       Focus.of(
         tester.element(
@@ -440,20 +456,20 @@ void main() {
       isTrue,
     );
     // Moving up walks the header buttons before leaving the body entirely.
-    var reachedTitleBar = false;
-    for (var press = 0; press < 6 && !reachedTitleBar; press++) {
+    var reachedHeading = false;
+    for (var press = 0; press < 6 && !reachedHeading; press++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.pumpAndSettle();
-      reachedTitleBar = Focus.of(
+      reachedHeading = Focus.of(
         tester.element(
           find.descendant(
             of: find.byKey(const Key('browser-toggle')),
-            matching: find.byType(Icon),
+            matching: find.text('Browse All'),
           ),
         ),
       ).hasPrimaryFocus;
     }
-    expect(reachedTitleBar, isTrue);
+    expect(reachedHeading, isTrue);
   });
 
   testWidgets('Back on the home screen asks before exiting', (tester) async {
@@ -470,7 +486,9 @@ void main() {
     expect(find.text('Exit IPTV?'), findsNothing);
   });
 
-  testWidgets('Down from the top bar enters an open sidebar', (tester) async {
+  testWidgets('Down from the heading enters the rows, and Left the sidebar', (
+    tester,
+  ) async {
     await tester.binding.setSurfaceSize(const Size(1000, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final store = await library();
@@ -482,6 +500,9 @@ void main() {
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
 
+    // The heading belongs to the home screen now, so Down from it lands on
+    // the rows; the sidebar beside them is a step to the left of the first
+    // card in any of them.
     Focus.of(
       tester.element(
         find.descendant(
@@ -492,6 +513,16 @@ void main() {
     ).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(
+      Focus.of(
+        tester.element(
+          find.byKey(const ValueKey('favorite-https://example.com/news')),
+        ),
+      ).hasPrimaryFocus,
+      isTrue,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
 
     expect(

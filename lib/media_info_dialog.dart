@@ -259,6 +259,7 @@ class MediaInfoPanel extends StatefulWidget {
     this.loader,
     this.isEpisode = false,
     this.recommendation,
+    this.actions,
   });
 
   final Channel channel;
@@ -269,6 +270,11 @@ class MediaInfoPanel extends StatefulWidget {
   /// Why the Recommended category is offering this title, as the row's bar
   /// spells it out in words. Null everywhere else.
   final String? recommendation;
+
+  /// What can be done with the title, under everything said about it: the
+  /// Play button of the home screen's details view. Null where the panel only
+  /// describes what is highlighted somewhere else.
+  final Widget? actions;
 
   @override
   State<MediaInfoPanel> createState() => _MediaInfoPanelState();
@@ -411,6 +417,10 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                     ),
                   ],
                 ),
+                if (widget.actions != null) ...[
+                  const SizedBox(height: 24),
+                  widget.actions!,
+                ],
               ],
             ),
           ),
