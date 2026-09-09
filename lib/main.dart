@@ -2195,10 +2195,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// [channel] with TMDB's score where the provider supplied none of its own.
   /// The provider's own score always wins: it is the one the viewer's
-  /// catalogue is built on.
+  /// catalogue is built on. Recommendations come back scored as trending
+  /// titles do, so a row in either list carries its stars.
   Channel _scored(Channel channel) {
     if (channel.rating != null) return channel;
     final rating =
+        (_recommendedView
+            ? _recommendations.ratingFor(_scope, channel)
+            : null) ??
         _trendingRatings[channel.kind]?[normalizeMediaTitle(channel.name)];
     return rating == null ? channel : channel.withRating(rating);
   }

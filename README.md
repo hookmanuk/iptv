@@ -81,6 +81,8 @@ Movies and Series include **Recommended** immediately below Trending. No user lo
 
 Only released, unwatched recommendations that confidently match something playable in the current IPTV catalogue are displayed, ordered newest-first. The initial implementation deliberately does not fill gaps with generic discovery or popularity results. A provider does not need to include TMDB IDs in its catalogue.
 
+Each recommendation row shows TMDB's score out of ten beside its category, the same star Trending puts on a row, since the recommendation carries it. A provider's own score always wins where the catalogue supplied one, and a title TMDB scored not at all shows no star.
+
 Each recommendation row shows its TMDB priority beneath the title. A title recommended from several watched sources is identified by its match count and best position, and receives higher priority than a single-source result when release dates tie.
 
 The Recommended view defaults to **Newest** and includes a sort selector for **Most recommended**, which puts repeated direct recommendations first before comparing their TMDB positions. The selected order is remembered across app exits.

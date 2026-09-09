@@ -1,5 +1,5 @@
 {
-    "version": "0.5.7",
-    "build": 33,
+    "version": "0.5.8",
+    "build": 34,
     "notes": "Adds login-free TMDB recommendations based on locally watched movies and TV series, filtered to released, unwatched titles in the IPTV catalogue."
 }

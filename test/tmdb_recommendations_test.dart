@@ -308,6 +308,79 @@ void main() {
     expect(library.isNotInterested(result.url), isTrue);
   });
 
+  testWidgets('a recommended row wears the TMDB score out of ten', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final library = Library(await SharedPreferences.getInstance());
+    const seed = Channel(
+      name: 'Seed Film (2020)',
+      url: 'https://example.com/movie/seed.mkv',
+      kind: MediaKind.movie,
+      metadata: {},
+    );
+    // The provider scored neither, which is the usual case: the stars can
+    // only come from TMDB.
+    const scored = Channel(
+      name: 'A Film (2025)',
+      url: 'https://example.com/movie/1.mkv',
+      kind: MediaKind.movie,
+      metadata: {'tmdbId': '20'},
+    );
+    const unscored = Channel(
+      name: 'Another Film (2025)',
+      url: 'https://example.com/movie/2.mkv',
+      kind: MediaKind.movie,
+      metadata: {'tmdbId': '21'},
+    );
+    await library.replace(const [seed, scored, unscored], 'Test');
+    await library.markWatched(seed.url);
+    await tester.pumpWidget(
+      IptvApp(
+        library: library,
+        recommendationLoader: (_, _) async => [
+          TmdbTrendingItem(
+            {'a film'},
+            tmdbId: 20,
+            firstAired: DateTime(2025),
+            recommendationRank: 1,
+            rating: 7.5,
+          ),
+          TmdbTrendingItem(
+            {'another film'},
+            tmdbId: 21,
+            firstAired: DateTime(2025),
+            recommendationRank: 2,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Recommended Movies').last);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey('channel-${scored.url}')),
+        matching: find.text('7.5'),
+      ),
+      findsOneWidget,
+    );
+    // A title TMDB scored not at all shows no stars rather than a nought.
+    expect(
+      find.descendant(
+        of: find.byKey(ValueKey('channel-${unscored.url}')),
+        matching: find.byIcon(Icons.star_rounded),
+      ),
+      findsNothing,
+    );
+  });
+
   testWidgets('documentaries and films recommend from their own history', (
     tester,
   ) async {

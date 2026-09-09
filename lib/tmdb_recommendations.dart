@@ -36,6 +36,11 @@ class TmdbRecommendations extends ChangeNotifier {
   final Map<RecommendationScope, List<_RecommendationMatch>> _matches = {};
   final Map<RecommendationScope, Map<String, String>> _subtitles = {};
   final Map<RecommendationScope, Map<String, RecommendationScore>> _scores = {};
+
+  /// TMDB's score out of ten for each recommended title, by catalogue URL.
+  /// It comes back with the recommendation itself, so a list drawn from TMDB
+  /// can show a star rating for a provider that supplies none.
+  final Map<RecommendationScope, Map<String, double>> _ratings = {};
   final Set<RecommendationScope> _loading = {};
   final Map<RecommendationScope, String> _errors = {};
   final Map<String, int> _resolvedSourceIds = {};
@@ -67,6 +72,11 @@ class TmdbRecommendations extends ChangeNotifier {
   /// How strongly this title was recommended, for the priority bar.
   RecommendationScore? scoreFor(RecommendationScope scope, Channel channel) =>
       _scores[scope]?[channel.url];
+
+  /// TMDB's score out of ten for a recommended title, or null where TMDB gave
+  /// it none.
+  double? ratingFor(RecommendationScope scope, Channel channel) =>
+      _ratings[scope]?[channel.url];
 
   Future<void> load(RecommendationScope scope, {bool force = false}) async {
     if (scope.kind == MediaKind.live || _loading.contains(scope)) return;
@@ -117,6 +127,7 @@ class TmdbRecommendations extends ChangeNotifier {
     _matches.clear();
     _subtitles.clear();
     _scores.clear();
+    _ratings.clear();
     _errors.clear();
     notifyListeners();
   }
@@ -265,6 +276,7 @@ class TmdbRecommendations extends ChangeNotifier {
             matches: row.matches,
             bestRank: row.bestRank,
             rankTotal: row.rankTotal,
+            rating: row.rating,
           ),
     ];
     ranked.sort(_byNewest);
@@ -277,6 +289,9 @@ class TmdbRecommendations extends ChangeNotifier {
           rank: item.bestRank,
           matches: item.matches,
         ),
+    };
+    _ratings[scope] = {
+      for (final item in ranked) item.channel.url: ?item.rating,
     };
     return ranked;
   }
@@ -366,6 +381,7 @@ class _MatchRow {
     required this.matches,
     required this.bestRank,
     required this.rankTotal,
+    required this.rating,
   });
 
   final String url;
@@ -375,13 +391,19 @@ class _MatchRow {
   final int bestRank;
   final int rankTotal;
 
-  _MatchRow add(int rank) => _MatchRow(
+  /// TMDB's score out of ten, which most providers supply for nothing.
+  final double? rating;
+
+  _MatchRow add(int rank, double? rating) => _MatchRow(
     url: url,
     date: date,
     firstSeen: firstSeen,
     matches: matches + 1,
     bestRank: rank < bestRank ? rank : bestRank,
     rankTotal: rankTotal + rank,
+    // Every recommendation naming this title is the same title, so the first
+    // score TMDB gave it is the score.
+    rating: this.rating ?? rating,
   );
 }
 
@@ -416,7 +438,7 @@ List<_MatchRow> _matchRecommendations(_MatchRequest request) {
     final sourceRank = recommendation.recommendationRank ?? rank + 1;
     final existing = matched[url];
     matched[url] =
-        existing?.add(sourceRank) ??
+        existing?.add(sourceRank, recommendation.rating) ??
         _MatchRow(
           url: url,
           date: recommendation.firstAired,
@@ -424,6 +446,7 @@ List<_MatchRow> _matchRecommendations(_MatchRequest request) {
           matches: 1,
           bestRank: sourceRank,
           rankTotal: sourceRank,
+          rating: recommendation.rating,
         );
   }
   return matched.values.toList();
@@ -467,6 +490,7 @@ class _RecommendationMatch {
     required this.matches,
     required this.bestRank,
     required this.rankTotal,
+    this.rating,
   });
 
   final Channel channel;
@@ -475,6 +499,7 @@ class _RecommendationMatch {
   final int matches;
   final int bestRank;
   final int rankTotal;
+  final double? rating;
 
   _RecommendationMatch add(int rank) => _RecommendationMatch(
     channel: channel,
@@ -483,6 +508,7 @@ class _RecommendationMatch {
     matches: matches + 1,
     bestRank: rank < bestRank ? rank : bestRank,
     rankTotal: rankTotal + rank,
+    rating: rating,
   );
 
   String get subtitle =>
