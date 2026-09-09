@@ -7,6 +7,12 @@ import 'tmdb_api.dart';
 
 enum RecommendationSort { newest, mostRecommended }
 
+/// One list of recommendations: what kind it is drawn from, and whether it is
+/// the factual half of the movie catalogue. Documentaries are seeded by the
+/// documentaries watched and films by the films, so the two lists answer
+/// different questions rather than one being a filter over the other.
+typedef RecommendationScope = ({MediaKind kind, bool documentaries});
+
 class TmdbRecommendations extends ChangeNotifier {
   TmdbRecommendations({
     required this.library,
@@ -17,56 +23,62 @@ class TmdbRecommendations extends ChangeNotifier {
   final Library library;
   final TmdbCredentials credentials;
   final RecommendationLoader? loader;
-  final Map<MediaKind, List<_RecommendationMatch>> _matches = {};
-  final Map<MediaKind, Map<String, String>> _subtitles = {};
-  final Set<MediaKind> _loading = {};
-  final Map<MediaKind, String> _errors = {};
+  final Map<RecommendationScope, List<_RecommendationMatch>> _matches = {};
+  final Map<RecommendationScope, Map<String, String>> _subtitles = {};
+  final Map<RecommendationScope, Map<String, RecommendationScore>> _scores = {};
+  final Set<RecommendationScope> _loading = {};
+  final Map<RecommendationScope, String> _errors = {};
   final Map<String, int> _resolvedSourceIds = {};
 
   bool get configured =>
       loader != null || credentials.configured || TmdbApi.configured;
-  bool loading(MediaKind kind) => _loading.contains(kind);
-  String? error(MediaKind kind) => _errors[kind];
-  bool hasSources(MediaKind kind) => _sources(kind).isNotEmpty;
+  bool loading(RecommendationScope scope) => _loading.contains(scope);
+  String? error(RecommendationScope scope) => _errors[scope];
+  bool hasSources(RecommendationScope scope) => _sources(scope).isNotEmpty;
 
-  List<Channel> forKind(
-    MediaKind kind, {
+  List<Channel> forScope(
+    RecommendationScope scope, {
     RecommendationSort sort = RecommendationSort.newest,
   }) {
-    final matches = List.of(_matches[kind] ?? const <_RecommendationMatch>[]);
+    final matches = List.of(_matches[scope] ?? const <_RecommendationMatch>[]);
     matches.sort(
       sort == RecommendationSort.newest ? _byNewest : _byRecommendation,
     );
     return [
       for (final match in matches)
-        if (!_watched(match.channel)) match.channel,
+        if (!_watched(match.channel) && !_dismissed(match.channel))
+          match.channel,
     ];
   }
 
-  String? subtitleFor(MediaKind kind, Channel channel) =>
-      _subtitles[kind]?[channel.url];
+  String? subtitleFor(RecommendationScope scope, Channel channel) =>
+      _subtitles[scope]?[channel.url];
 
-  Future<void> load(MediaKind kind, {bool force = false}) async {
-    if (kind == MediaKind.live || _loading.contains(kind)) return;
-    if (!force && _matches.containsKey(kind)) return;
+  /// How strongly this title was recommended, for the priority bar.
+  RecommendationScore? scoreFor(RecommendationScope scope, Channel channel) =>
+      _scores[scope]?[channel.url];
+
+  Future<void> load(RecommendationScope scope, {bool force = false}) async {
+    if (scope.kind == MediaKind.live || _loading.contains(scope)) return;
+    if (!force && _matches.containsKey(scope)) return;
     if (!configured) {
-      _errors[kind] = 'TMDB access has not been configured.';
+      _errors[scope] = 'TMDB access has not been configured.';
       notifyListeners();
       return;
     }
-    _loading.add(kind);
-    _errors.remove(kind);
+    _loading.add(scope);
+    _errors.remove(scope);
     notifyListeners();
     try {
-      final sources = _sources(kind);
+      final sources = _sources(scope);
       if (sources.isEmpty) {
-        _matches[kind] = const [];
+        _matches[scope] = const [];
         return;
       }
       final injected = loader;
       late final List<TmdbTrendingItem> recommendations;
       if (injected != null) {
-        recommendations = await injected(kind, sources);
+        recommendations = await injected(scope.kind, sources);
       } else {
         final client = http.Client();
         try {
@@ -75,27 +87,18 @@ class TmdbRecommendations extends ChangeNotifier {
             readAccessToken: credentials.readAccessToken,
             apiKey: credentials.apiKey,
           );
-          final ids = <int>[];
-          for (final source in sources) {
-            final key = _sourceKey(kind, source);
-            final id =
-                _resolvedSourceIds[key] ?? await api.searchId(kind, source);
-            if (id == null) continue;
-            _resolvedSourceIds[key] = id;
-            if (!ids.contains(id)) ids.add(id);
-          }
-          recommendations = await api.recommendations(kind, ids);
+          recommendations = await _gather(api, scope.kind, sources);
         } finally {
           client.close();
         }
       }
-      _matches[kind] = _match(kind, recommendations);
+      _matches[scope] = _match(scope, recommendations);
     } on TmdbException catch (error) {
-      _errors[kind] = error.message;
+      _errors[scope] = error.message;
     } catch (_) {
-      _errors[kind] = 'Unable to load TMDB recommendations.';
+      _errors[scope] = 'Unable to load TMDB recommendations.';
     } finally {
-      _loading.remove(kind);
+      _loading.remove(scope);
       notifyListeners();
     }
   }
@@ -103,14 +106,70 @@ class TmdbRecommendations extends ChangeNotifier {
   void invalidate() {
     _matches.clear();
     _subtitles.clear();
+    _scores.clear();
     _errors.clear();
     notifyListeners();
   }
 
-  List<TmdbRecommendationSeed> _sources(MediaKind kind) {
-    final urls = kind == MediaKind.movie
-        ? library.watchedUrls.toList().reversed
-        : library.seriesUrlsWithProgress.toList().reversed;
+  /// Asks TMDB about each watched title in turn, reusing the day-old answer
+  /// stored for it wherever there is one. A seed TMDB will not answer for —
+  /// one it cannot find, or one it refuses because too much has been asked at
+  /// once — costs only itself; every other seed still contributes, and only a
+  /// seed that answered is stored, so a reload retries the ones that did not.
+  Future<List<TmdbTrendingItem>> _gather(
+    TmdbApi api,
+    MediaKind kind,
+    List<TmdbRecommendationSeed> sources,
+  ) async {
+    final combined = <TmdbTrendingItem>[];
+    final seenIds = <int>{};
+    var answered = 0;
+    TmdbException? failure;
+    for (final source in sources) {
+      final key = _sourceKey(kind, source);
+      final cached = library.cachedRecommendation(key);
+      if (cached != null) {
+        answered++;
+        final id = (cached['id'] as num?)?.toInt();
+        if (id != null) _resolvedSourceIds[key] = id;
+        if (id != null && !seenIds.add(id)) continue;
+        for (final value in (cached['items'] as List?) ?? const []) {
+          final item = TmdbTrendingItem.fromJson(value);
+          if (item != null) combined.add(item);
+        }
+        continue;
+      }
+      try {
+        final id = _resolvedSourceIds[key] ?? await api.searchId(kind, source);
+        if (id == null) {
+          answered++;
+          await library.cacheRecommendation(key, const {'items': []});
+          continue;
+        }
+        _resolvedSourceIds[key] = id;
+        answered++;
+        if (!seenIds.add(id)) continue;
+        final items = await api.recommendationsForId(kind, id);
+        combined.addAll(items);
+        await library.cacheRecommendation(key, {
+          'id': id,
+          'items': [for (final item in items) item.toJson()],
+        });
+      } on TmdbException catch (error) {
+        failure = error;
+      }
+    }
+    // Nothing at all came back, so the failure is the answer.
+    if (answered == 0 && failure != null) throw failure;
+    return combined;
+  }
+
+  List<TmdbRecommendationSeed> _sources(RecommendationScope scope) {
+    // Both are already most-recently-watched first, which is the order the
+    // seeds are taken in once the limit is reached.
+    final urls = scope.kind == MediaKind.movie
+        ? library.watchedUrls
+        : library.seriesUrlsWithProgress;
     final byUrl = {
       for (final channel in library.channels) channel.url: channel,
     };
@@ -118,7 +177,13 @@ class TmdbRecommendations extends ChangeNotifier {
     final seen = <String>{};
     for (final url in urls) {
       final channel = byUrl[url];
-      if (channel == null || channel.kind != kind) continue;
+      if (channel == null || channel.kind != scope.kind) continue;
+      // A documentary recommends other documentaries, and a film other films,
+      // so each list is seeded only by what it is a list of.
+      if (scope.kind == MediaKind.movie &&
+          channel.isDocumentary != scope.documentaries) {
+        continue;
+      }
       final title = mediaSearchTitle(channel.name);
       if (title.isEmpty) continue;
       final year =
@@ -134,11 +199,11 @@ class TmdbRecommendations extends ChangeNotifier {
   }
 
   List<_RecommendationMatch> _match(
-    MediaKind kind,
+    RecommendationScope scope,
     List<TmdbTrendingItem> recommendations,
   ) {
     final catalogue = library.channels
-        .where((item) => item.kind == kind)
+        .where((item) => item.kind == scope.kind)
         .toList();
     final byId = <int, Channel>{};
     for (final channel in catalogue) {
@@ -154,7 +219,9 @@ class TmdbRecommendations extends ChangeNotifier {
           ? null
           : byId[recommendation.tmdbId];
       channel ??= _titleMatch(catalogue, recommendation);
-      if (channel == null || _watched(channel)) continue;
+      if (channel == null || _watched(channel) || _dismissed(channel)) {
+        continue;
+      }
       final sourceRank = recommendation.recommendationRank ?? rank + 1;
       final existing = matched[channel.url];
       if (existing == null) {
@@ -172,8 +239,15 @@ class TmdbRecommendations extends ChangeNotifier {
     }
     final ranked = matched.values.toList();
     ranked.sort(_byNewest);
-    _subtitles[kind] = {
+    _subtitles[scope] = {
       for (final item in ranked) item.channel.url: item.subtitle,
+    };
+    _scores[scope] = {
+      for (final item in ranked)
+        item.channel.url: RecommendationScore(
+          rank: item.bestRank,
+          matches: item.matches,
+        ),
     };
     return ranked;
   }
@@ -199,6 +273,8 @@ class TmdbRecommendations extends ChangeNotifier {
         .toList();
     return candidates.length == 1 ? candidates.single : null;
   }
+
+  bool _dismissed(Channel channel) => library.isNotInterested(channel.url);
 
   bool _watched(Channel channel) => channel.kind == MediaKind.series
       ? library.isSeriesWatched(channel.url)
@@ -235,6 +311,15 @@ class TmdbRecommendations extends ChangeNotifier {
   }
 }
 
+/// Where a recommendation stands: the best position TMDB gave it among any
+/// one watched title's recommendations, and how many watched titles led to it.
+class RecommendationScore {
+  const RecommendationScore({required this.rank, required this.matches});
+
+  final int rank;
+  final int matches;
+}
+
 class _RecommendationMatch {
   const _RecommendationMatch({
     required this.channel,
@@ -261,7 +346,6 @@ class _RecommendationMatch {
     rankTotal: rankTotal + rank,
   );
 
-  String get subtitle => matches == 1
-      ? '#$bestRank'
-      : '$matches matches · best #$bestRank';
+  String get subtitle =>
+      matches == 1 ? '#$bestRank' : '$matches matches · best #$bestRank';
 }

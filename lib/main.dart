@@ -226,6 +226,11 @@ const kindLabelTv = 'TV';
 class _HomeScreenState extends State<HomeScreen> {
   static const _trendingGroup = '\u0000tmdb-trending';
   static const _recommendedGroup = '\u0000tmdb-recommended';
+
+  /// Recommendations narrowed to factual titles. Documentaries sit in the
+  /// movie catalogue alongside the films, where a viewer after one has to
+  /// pick them out of everything else.
+  static const _recommendedDocumentariesGroup = '\u0000tmdb-recommended-docs';
   final _search = TextEditingController();
   late final TmdbRecommendations _recommendations;
   RecommendationSort _recommendationSort = RecommendationSort.newest;
@@ -635,6 +640,7 @@ class _HomeScreenState extends State<HomeScreen> {
     Channel channel, {
     Channel? favoriteTarget,
     bool canReorder = false,
+    bool canDismissRecommendation = false,
   }) async {
     final library = widget.library;
     final target = favoriteTarget ?? channel;
@@ -667,6 +673,15 @@ class _HomeScreenState extends State<HomeScreen> {
           Icons.remove_circle_outline_rounded,
           () => _persist(library.markUnwatched(channel.url)),
         ),
+      // Finishing a series off in one go. The episode list is fetched when it
+      // is not already known, so this works on a series never opened.
+      if (channel.kind == MediaKind.series &&
+          !library.isSeriesWatched(channel.url))
+        (
+          'Mark as watched',
+          Icons.done_all_rounded,
+          () => unawaited(_markSeriesWatched(channel)),
+        ),
       // Starting a series over. Offered on the series itself rather than on
       // its episodes, and only once it has been opened, since until then its
       // episodes — and so what there is to forget — are not known.
@@ -683,6 +698,14 @@ class _HomeScreenState extends State<HomeScreen> {
           'Mark all up to here as watched',
           Icons.playlist_add_check_rounded,
           () => unawaited(_markEpisodesThrough(channel)),
+        ),
+      // Offered only from the Recommended category, since that is the only
+      // list a dismissal takes something out of.
+      if (canDismissRecommendation)
+        (
+          'Not interested',
+          Icons.not_interested_rounded,
+          () => _persist(library.markNotInterested(channel.url)),
         ),
       (
         _episodeIndexOf(channel) >= 0
@@ -717,8 +740,47 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _markWatched(Channel channel, {Channel? series}) async {
     await _persist(widget.library.markWatched(channel.url));
     _recommendations.invalidate();
-    if (_group == _recommendedGroup) {
-      unawaited(_recommendations.load(_kind, force: true));
+    if (_recommendedView) {
+      unawaited(_recommendations.load(_scope, force: true));
+    }
+  }
+
+  /// Marks every episode of [series] watched. A series that has never been
+  /// opened has no known episodes, so the provider is asked for them first —
+  /// and the answer is remembered, as opening it would have done.
+  Future<void> _markSeriesWatched(Channel series) async {
+    var episodes = widget.library.knownEpisodesForSeries(series.url);
+    if (episodes == null || episodes.isEmpty) {
+      final account = widget.library.account;
+      if (account == null || series.seriesId == null) {
+        _message('Sign in with Xtream Codes again to load this series.');
+        return;
+      }
+      try {
+        final load = widget.seriesLoader ?? _loadSeriesEpisodes;
+        episodes = await load(account, series.seriesId!);
+        if (!mounted) return;
+        await widget.library
+            .rememberSeriesEpisodes(series.url, episodes)
+            .catchError((Object _) {});
+      } on XtreamException catch (error) {
+        _message(error.message);
+        return;
+      } catch (_) {
+        _message('Unable to load this series.');
+        return;
+      }
+    }
+    if (episodes.isEmpty) {
+      _message('This series lists no episodes to mark.');
+      return;
+    }
+    await _persist(
+      widget.library.markManyWatched(episodes.map((episode) => episode.url)),
+    );
+    _recommendations.invalidate();
+    if (_recommendedView) {
+      unawaited(_recommendations.load(_scope, force: true));
     }
   }
 
@@ -733,8 +795,8 @@ class _HomeScreenState extends State<HomeScreen> {
       widget.library.markManyWatched(watched.map((episode) => episode.url)),
     );
     _recommendations.invalidate();
-    if (_group == _recommendedGroup) {
-      unawaited(_recommendations.load(_kind, force: true));
+    if (_recommendedView) {
+      unawaited(_recommendations.load(_scope, force: true));
     }
   }
 
@@ -1333,8 +1395,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _recommendationsCatalogueChanged() {
     _recommendations.invalidate();
-    if (_group == _recommendedGroup) {
-      unawaited(_recommendations.load(_kind, force: true));
+    if (_recommendedView) {
+      unawaited(_recommendations.load(_scope, force: true));
     }
   }
 
@@ -1605,6 +1667,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                               isEpisode:
                                                   _episodeIndexOf(_preview!) >=
                                                   0,
+                                              recommendation: _recommendedView
+                                                  ? _recommendations
+                                                        .subtitleFor(
+                                                          _scope,
+                                                          _preview!,
+                                                        )
+                                                  : null,
                                             )
                                           : _favoritesHome(columns: columns),
                                     ),
@@ -1902,12 +1971,28 @@ class _HomeScreenState extends State<HomeScreen> {
   String? get _defaultGroup =>
       _trendingAvailable && _kind != MediaKind.live ? _trendingGroup : null;
 
+  bool get _trendingView => _group == _trendingGroup;
+
+  /// Whether the open category is TMDB's recommendations, whole or narrowed
+  /// to documentaries.
+  bool get _recommendedView =>
+      _group == _recommendedGroup || _group == _recommendedDocumentariesGroup;
+
+  bool get _documentariesOnly => _group == _recommendedDocumentariesGroup;
+
+  /// The list the open category asks TMDB for. Documentaries and films are
+  /// recommended from what was watched of each, so they are two lists rather
+  /// than one list filtered two ways.
+  RecommendationScope get _scope =>
+      (kind: _kind, documentaries: _documentariesOnly);
+
   Future<void> _selectGroup(String? group) async {
     setState(() => _group = group);
     if (group == _trendingGroup && !_trending.containsKey(_kind)) {
       await _loadTrending(_kind);
-    } else if (group == _recommendedGroup) {
-      await _recommendations.load(_kind);
+    } else if (group == _recommendedGroup ||
+        group == _recommendedDocumentariesGroup) {
+      await _recommendations.load(_scope);
     }
   }
 
@@ -2018,12 +2103,16 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!_recommendations.configured) {
       return 'TMDB access has not been configured for this build.';
     }
-    if (!_recommendations.hasSources(_kind)) {
-      return _kind == MediaKind.movie
-          ? 'Watch a movie to start getting recommendations.'
-          : 'Watch an episode to start getting recommendations.';
+    if (!_recommendations.hasSources(_scope)) {
+      return _kind != MediaKind.movie
+          ? 'Watch an episode to start getting recommendations.'
+          : _documentariesOnly
+          ? 'Watch a documentary to start getting recommendations.'
+          : 'Watch a movie to start getting recommendations.';
     }
-    return 'TMDB has no direct recommendations currently available in your IPTV library.';
+    return _documentariesOnly
+        ? 'TMDB recommends no documentaries currently in your IPTV library.'
+        : 'TMDB has no direct recommendations currently available in your IPTV library.';
   }
 
   /// The episodes of one series, drilled into from the Series catalogue.
@@ -2177,18 +2266,19 @@ class _HomeScreenState extends State<HomeScreen> {
           ..sort();
     final query = _search.text.toLowerCase().trim();
     final kindChannels = library.channelsOfKind(_kind);
-    final filteredChannels = _group == _trendingGroup
+    final filteredChannels = _trendingView
         ? _trendingChannels(kindChannels)
-        : _group == _recommendedGroup
-        ? _recommendations.forKind(_kind, sort: _recommendationSort)
+        : _recommendedView
+        ? _recommendations.forScope(_scope, sort: _recommendationSort)
         : kindChannels;
     final visible = filteredChannels
         .where(
           (channel) =>
               (_group == null ||
-                  _group == _trendingGroup ||
-                  _group == _recommendedGroup ||
+                  _trendingView ||
+                  _recommendedView ||
                   channel.group == _group) &&
+              (!_documentariesOnly || channel.isDocumentary) &&
               (channel.name.toLowerCase().contains(query) ||
                   channel.group.toLowerCase().contains(query)),
         )
@@ -2226,8 +2316,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         key: ValueKey(_group),
                         initialValue:
                             groups.contains(_group) ||
-                                _group == _trendingGroup ||
-                                _group == _recommendedGroup
+                                _trendingView ||
+                                _recommendedView
                             ? _group
                             : null,
                         isExpanded: true,
@@ -2238,14 +2328,29 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: Text('All categories'),
                           ),
                           if (_trendingAvailable && _kind != MediaKind.live)
-                            const DropdownMenuItem<String>(
+                            DropdownMenuItem<String>(
                               value: _trendingGroup,
-                              child: Text('Trending this week'),
+                              child: Text(
+                                _kind == MediaKind.movie
+                                    ? 'Trending Movies'
+                                    : 'Trending this week',
+                              ),
                             ),
                           if (_kind != MediaKind.live)
-                            const DropdownMenuItem<String>(
+                            DropdownMenuItem<String>(
                               value: _recommendedGroup,
-                              child: Text('Recommended'),
+                              child: Text(
+                                _kind == MediaKind.movie
+                                    ? 'Recommended Movies'
+                                    : 'Recommended',
+                              ),
+                            ),
+                          // Documentaries are filed with the films, so the
+                          // narrowed list is offered only there.
+                          if (_kind == MediaKind.movie)
+                            const DropdownMenuItem<String>(
+                              value: _recommendedDocumentariesGroup,
+                              child: Text('Recommended Documentaries'),
                             ),
                           ...groups.map(
                             (group) => DropdownMenuItem(
@@ -2261,7 +2366,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                if (_group == _recommendedGroup)
+                if (_recommendedView)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: FocusRing(
@@ -2306,12 +2411,12 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
-        if (_group == _trendingGroup && _loadingTrending.contains(_kind))
+        if (_trendingView && _loadingTrending.contains(_kind))
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
           )
-        else if (_group == _trendingGroup && _trendingErrors[_kind] != null)
+        else if (_trendingView && _trendingErrors[_kind] != null)
           SliverFillRemaining(
             hasScrollBody: false,
             child: Center(
@@ -2340,13 +2445,12 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           )
-        else if (_group == _recommendedGroup && _recommendations.loading(_kind))
+        else if (_recommendedView && _recommendations.loading(_scope))
           const SliverFillRemaining(
             hasScrollBody: false,
             child: Center(child: CircularProgressIndicator()),
           )
-        else if (_group == _recommendedGroup &&
-            _recommendations.error(_kind) != null)
+        else if (_recommendedView && _recommendations.error(_scope) != null)
           SliverFillRemaining(
             hasScrollBody: false,
             child: Center(
@@ -2356,7 +2460,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      _recommendations.error(_kind)!,
+                      _recommendations.error(_scope)!,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Colors.white70,
@@ -2367,7 +2471,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     TextButton.icon(
                       key: const Key('retry-recommendations'),
                       onPressed: () =>
-                          _recommendations.load(_kind, force: true),
+                          _recommendations.load(_scope, force: true),
                       icon: const Icon(Icons.refresh),
                       label: const Text('Try again'),
                     ),
@@ -2385,9 +2489,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Text(
                   library.countOfKind(_kind) == 0
                       ? _emptyKindMessage
-                      : _group == _trendingGroup
+                      : _trendingView
                       ? 'None of this week’s TMDB trending titles are in your library.'
-                      : _group == _recommendedGroup
+                      : _recommendedView
                       ? _recommendationEmptyMessage
                       : 'Nothing matches. Try another search or category.',
                   textAlign: TextAlign.center,
@@ -2404,11 +2508,22 @@ class _HomeScreenState extends State<HomeScreen> {
               // tens of thousands is not copied to show a screenful.
               final channel = _scored(visible[index]);
               final active = _selected?.url == channel.url;
+              final score = _recommendedView
+                  ? _recommendations.scoreFor(_scope, channel)
+                  : null;
               return ChannelTile(
                 channel: channel,
-                subtitle: _group == _recommendedGroup
-                    ? _recommendations.subtitleFor(_kind, channel)
+                subtitle: _recommendedView
+                    ? _recommendations.subtitleFor(_scope, channel)
                     : null,
+                priority: score == null
+                    ? null
+                    : RecommendationPriority(
+                        rank: score.rank,
+                        matches: score.matches,
+                        label:
+                            _recommendations.subtitleFor(_scope, channel) ?? '',
+                      ),
                 selected: active,
                 favorite: library.isFavorite(channel.url),
                 autofocus: index == 0 && _restoreBrowserUrl == null,
@@ -2422,7 +2537,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 progress: library.progressFor(channel.url)?.fraction ?? 0,
                 onToggleFavorite: () =>
                     _persist(library.toggleFavorite(channel)),
-                onMenu: () => _showItemMenu(channel),
+                onMenu: () => _showItemMenu(
+                  channel,
+                  canDismissRecommendation: _recommendedView,
+                ),
                 onArrowRight: sideBySide ? _leaveBrowserForHome : null,
                 onHighlighted: (highlighted) {
                   if (!highlighted) return;

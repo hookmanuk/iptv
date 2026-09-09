@@ -74,6 +74,31 @@ class TmdbTrendingItem {
   /// Null for trending and search results.
   final int? recommendationRank;
 
+  Map<String, dynamic> toJson() => {
+    'titles': titles.toList(),
+    if (tmdbId != null) 'id': tmdbId,
+    if (firstAired != null) 'date': firstAired!.toIso8601String(),
+    if (rating != null) 'rating': rating,
+    if (recommendationRank != null) 'rank': recommendationRank,
+  };
+
+  static TmdbTrendingItem? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final titles = <String>{
+      for (final title in (value['titles'] as List?) ?? const [])
+        if (title is String && title.isNotEmpty) title,
+    };
+    if (titles.isEmpty) return null;
+    final date = value['date'];
+    return TmdbTrendingItem(
+      titles,
+      tmdbId: (value['id'] as num?)?.toInt(),
+      firstAired: date is String ? DateTime.tryParse(date) : null,
+      rating: (value['rating'] as num?)?.toDouble(),
+      recommendationRank: (value['rank'] as num?)?.toInt(),
+    );
+  }
+
   TmdbTrendingItem withRecommendationRank(int rank) => TmdbTrendingItem(
     titles,
     tmdbId: tmdbId,
@@ -124,9 +149,10 @@ class TmdbApi {
   /// A page cap, so a provider that keeps answering cannot be walked forever.
   static const _maxPages = 10;
 
-  /// The most recently watched titles used as recommendation sources. Each
-  /// source is one TMDB request, so this deliberately stays modest.
-  static const recommendationSourceLimit = 10;
+  /// The most recently watched titles used as recommendation sources. TMDB
+  /// publishes no hard rate limit, and each answer is cached for a day, so
+  /// what this costs is one slower load rather than a repeated expense.
+  static const recommendationSourceLimit = 50;
 
   /// Gets this week's ranked movies or TV shows, newest first. Live channels
   /// have no TMDB equivalent and are deliberately rejected.
@@ -211,6 +237,22 @@ class TmdbApi {
       if (id != null && !ids.contains(id)) ids.add(id);
     }
     return recommendations(kind, ids);
+  }
+
+  /// TMDB's recommendations for a single watched title, already ranked.
+  Future<List<TmdbTrendingItem>> recommendationsForId(
+    MediaKind kind,
+    int sourceId,
+  ) async {
+    if (kind == MediaKind.live) return const [];
+    if (readAccessToken.isEmpty && apiKey.isEmpty) {
+      throw const TmdbException('TMDB access has not been configured.');
+    }
+    final media = kind == MediaKind.movie ? 'movie' : 'tv';
+    return [
+      for (final item in await _recommendationPage(media, sourceId, kind))
+        if (item.tmdbId != null && item.tmdbId != sourceId) item,
+    ];
   }
 
   Future<int?> searchId(MediaKind kind, TmdbRecommendationSeed source) async {

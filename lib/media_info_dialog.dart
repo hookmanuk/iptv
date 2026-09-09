@@ -258,12 +258,17 @@ class MediaInfoPanel extends StatefulWidget {
     required this.library,
     this.loader,
     this.isEpisode = false,
+    this.recommendation,
   });
 
   final Channel channel;
   final Library library;
   final InfoLoader? loader;
   final bool isEpisode;
+
+  /// Why the Recommended category is offering this title, as the row's bar
+  /// spells it out in words. Null everywhere else.
+  final String? recommendation;
 
   @override
   State<MediaInfoPanel> createState() => _MediaInfoPanelState();
@@ -337,6 +342,13 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
+                if (widget.recommendation != null) ...[
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: _RecommendationNote(label: widget.recommendation!),
+                  ),
+                ],
                 const SizedBox(height: 18),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -403,6 +415,44 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// The standing behind a recommended title, in the words the row's bar shows
+/// as its tooltip.
+class _RecommendationNote extends StatelessWidget {
+  const _RecommendationNote({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('recommendation-note'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.primary.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.recommend_rounded, size: 16, color: colors.primary),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: colors.primary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

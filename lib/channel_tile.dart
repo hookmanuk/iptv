@@ -2,6 +2,34 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'channel.dart';
 
+/// How strongly a row was recommended, drawn as a bar: longer the nearer TMDB
+/// placed it to #1, and outlined more heavily the more watched titles led to
+/// it. [label] describes the same thing for screen readers and tooltips.
+class RecommendationPriority {
+  const RecommendationPriority({
+    required this.rank,
+    required this.matches,
+    required this.label,
+  });
+
+  final int rank;
+  final int matches;
+  final String label;
+
+  /// A single recommendation page holds twenty titles, so that is the span the
+  /// bar is drawn across. A stub is always left so the lowest rank still reads
+  /// as a bar rather than as nothing.
+  double get fill => (1 - (rank - 1) / 20).clamp(0.12, 1.0);
+
+  /// Two matches are already unusual, so the outline reaches its heaviest
+  /// quickly rather than saving its range for counts nothing will hit.
+  double get outline => (1 + (matches - 1) * 0.9).clamp(1.0, 3.0);
+
+  /// The bar itself brightens with every watched title that led here, which
+  /// carries further across a room than the width of an outline does.
+  double get brightness => (0.5 + (matches - 1) * 0.25).clamp(0.5, 1.0);
+}
+
 /// A large touch target with an explicit focus ring for keyboard and TV remotes.
 class ChannelTile extends StatefulWidget {
   const ChannelTile({
@@ -23,6 +51,7 @@ class ChannelTile extends StatefulWidget {
     this.watched = false,
     this.badge,
     this.subtitle,
+    this.priority,
   });
 
   final Channel channel;
@@ -61,6 +90,9 @@ class ChannelTile extends StatefulWidget {
   /// Replaces the normal provider category beneath the title when a filtered
   /// view has more useful context to show.
   final String? subtitle;
+
+  /// Drawn in place of the subtitle for a recommended row.
+  final RecommendationPriority? priority;
 
   @override
   State<ChannelTile> createState() => _ChannelTileState();
@@ -244,16 +276,22 @@ class _ChannelTileState extends State<ChannelTile> {
                                     ),
                                     const SizedBox(width: 5),
                                   ],
-                                  Flexible(
-                                    child: Text(
-                                      widget.subtitle ?? widget.channel.group,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white60,
+                                  if (widget.priority != null)
+                                    _PriorityBar(
+                                      priority: widget.priority!,
+                                      color: colors.primary,
+                                    )
+                                  else
+                                    Flexible(
+                                      child: Text(
+                                        widget.subtitle ?? widget.channel.group,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white60,
+                                        ),
                                       ),
                                     ),
-                                  ),
                                   // The provider's score, where the catalogue
                                   // carried one, beside the category it is a
                                   // judgement of.
@@ -309,6 +347,53 @@ class _ChannelTileState extends State<ChannelTile> {
       ),
     );
   }
+}
+
+/// The recommendation bar. Its length is the standing TMDB gave the title and
+/// its outline is how many watched titles pointed at it, so both facts are
+/// legible from across a room without a line of text to read.
+class _PriorityBar extends StatelessWidget {
+  const _PriorityBar({required this.priority, required this.color});
+
+  final RecommendationPriority priority;
+  final Color color;
+
+  static const _width = 72.0;
+  static const _height = 8.0;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: priority.label,
+    child: Semantics(
+      label: priority.label,
+      child: Container(
+        key: const Key('recommendation-priority'),
+        width: _width,
+        height: _height,
+        decoration: BoxDecoration(
+          color: Colors.white10,
+          borderRadius: BorderRadius.circular(_height / 2),
+          border: Border.all(
+            color: color.withValues(alpha: 0.45),
+            width: priority.outline,
+          ),
+        ),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: FractionallySizedBox(
+            widthFactor: priority.fill,
+            heightFactor: 1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: priority.brightness),
+                borderRadius: BorderRadius.circular(_height / 2),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _Badge extends StatelessWidget {

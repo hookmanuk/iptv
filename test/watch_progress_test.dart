@@ -762,4 +762,30 @@ void main() {
       expect(Focus.of(tester.element(resumed)).hasPrimaryFocus, isTrue);
     },
   );
+
+  testWidgets('marking a series watched marks every episode', (tester) async {
+    final store = await makeLibrary();
+    await pumpAndOpenSeries(tester, store);
+
+    // The series has never been opened, so its episodes are fetched first.
+    await tester.longPress(
+      find.descendant(of: seriesRow, matching: find.text('A Series')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark as watched'));
+    await tester.pumpAndSettle();
+
+    for (final episode in episodes(4)) {
+      expect(store.isWatched(episode.url), isTrue, reason: episode.url);
+    }
+    expect(store.isSeriesWatched(series.url), isTrue);
+
+    // Nothing left to mark, so the menu stops offering it.
+    await tester.longPress(
+      find.descendant(of: seriesRow, matching: find.text('A Series')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Mark as watched'), findsNothing);
+    expect(find.text('Mark all as unwatched'), findsOneWidget);
+  });
 }

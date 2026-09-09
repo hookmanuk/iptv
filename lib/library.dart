@@ -116,6 +116,25 @@ class Library extends ChangeNotifier {
           }
         }
       }
+      final savedNotInterested = preferences.getString(_notInterestedKey);
+      if (savedNotInterested != null) {
+        _notInterested.addAll(
+          (jsonDecode(savedNotInterested) as List).cast<String>(),
+        );
+      }
+      final savedRecommendationCache = preferences.getString(
+        _recommendationCacheKey,
+      );
+      if (savedRecommendationCache != null) {
+        final json =
+            jsonDecode(savedRecommendationCache) as Map<String, dynamic>;
+        for (final entry in json.entries) {
+          final value = entry.value;
+          if (value is Map) {
+            _recommendationCache[entry.key] = Map<String, dynamic>.from(value);
+          }
+        }
+      }
       final savedEpisodeChannels = preferences.getString(_episodeChannelsKey);
       if (savedEpisodeChannels != null) {
         final json = jsonDecode(savedEpisodeChannels) as Map<String, dynamic>;
@@ -146,6 +165,8 @@ class Library extends ChangeNotifier {
   static const _appRefreshRateKey = 'settings.appRefreshRate';
   static const _recommendationSortKey = 'settings.recommendationSort';
   static const _episodeChannelsKey = 'series.channels.v1';
+  static const _notInterestedKey = 'recommendations.dismissed.v1';
+  static const _recommendationCacheKey = 'recommendations.cache.v1';
 
   /// Refresh rates chosen by hand, under their own key so that saving one
   /// does not rewrite the channel list.
@@ -230,10 +251,27 @@ class Library extends ChangeNotifier {
   final Map<String, List<Channel>> _episodeChannels = {};
   Future<void> _pendingEpisodeChannels = Future.value();
 
+  /// Titles the viewer said they are not interested in, which the Recommended
+  /// category never offers again.
+  final Set<String> _notInterested = {};
+  Future<void> _pendingNotInterested = Future.value();
+
+  /// TMDB answers for each watched title, by seed key, so a category that is
+  /// opened repeatedly does not ask the same questions again. Ordered by how
+  /// recently each was written, so the oldest are the ones dropped.
+  final Map<String, Map<String, dynamic>> _recommendationCache = {};
+  Future<void> _pendingRecommendationCache = Future.value();
+
   /// Both caches are capped so a long-running library cannot grow without
   /// bound; the least recently touched entries go first.
   static const _maxProgressEntries = 20000;
   static const _maxSeriesRemembered = 200;
+  static const _maxRecommendationCacheEntries = 120;
+
+  /// How long a watched title's TMDB answer is reused. Recommendations for a
+  /// film do not change week to week, and the whole point of the cache is that
+  /// opening the category costs nothing.
+  static const recommendationCacheTtl = Duration(days: 7);
 
   /// The refresh rate the viewer chose for [url], or null to work it out.
   double? displayRateFor(String url) => _displayRates[url];
@@ -263,8 +301,13 @@ class Library extends ChangeNotifier {
 
   bool isWatched(String url) => _progress[url]?.watched ?? false;
 
-  Iterable<String> get watchedUrls =>
-      _progress.entries.where((entry) => entry.value.watched).map((e) => e.key);
+  /// Watched URLs, most recently marked first. Progress is re-inserted every
+  /// time it is recorded, so the map's own order is watch recency.
+  Iterable<String> get watchedUrls => _progress.entries
+      .where((entry) => entry.value.watched)
+      .map((entry) => entry.key)
+      .toList()
+      .reversed;
 
   /// Where to resume [url], or null to start from the beginning.
   Duration? resumePoint(String url) {
@@ -338,9 +381,81 @@ class Library extends ChangeNotifier {
     return episodes == null ? null : List.unmodifiable(episodes);
   }
 
-  Iterable<String> get seriesUrlsWithProgress => _seriesEpisodes.entries
-      .where((entry) => entry.value.any(_progress.containsKey))
-      .map((entry) => entry.key);
+  /// Series with watched episodes, the most recently watched first. A series
+  /// is placed by its latest episode, not by when it was first opened, so
+  /// what is being watched now leads the recommendations.
+  Iterable<String> get seriesUrlsWithProgress {
+    final recency = <String, int>{};
+    for (final (index, url) in _progress.keys.indexed) {
+      recency[url] = index;
+    }
+    int lastWatched(List<String> episodes) {
+      var latest = -1;
+      for (final episode in episodes) {
+        final at = recency[episode];
+        if (at != null && at > latest) latest = at;
+      }
+      return latest;
+    }
+
+    final entries =
+        _seriesEpisodes.entries
+            .where((entry) => entry.value.any(_progress.containsKey))
+            .toList()
+          ..sort(
+            (left, right) =>
+                lastWatched(right.value).compareTo(lastWatched(left.value)),
+          );
+    return entries.map((entry) => entry.key);
+  }
+
+  bool isNotInterested(String url) => _notInterested.contains(url);
+
+  /// Drops a title from the Recommended category for good.
+  Future<void> markNotInterested(String url) {
+    if (!_notInterested.add(url)) return Future.value();
+    notifyListeners();
+    final payload = jsonEncode(_notInterested.toList());
+    final operation = _pendingNotInterested.then((_) async {
+      if (!await preferences.setString(_notInterestedKey, payload)) {
+        throw StateError('Could not save your recommendation preferences.');
+      }
+    });
+    _pendingNotInterested = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  /// The stored TMDB answer for a watched title, or null when nothing was
+  /// stored for it or what was stored has gone stale.
+  Map<String, dynamic>? cachedRecommendation(String key) {
+    final entry = _recommendationCache[key];
+    if (entry == null) return null;
+    final at = (entry['at'] as num?)?.toInt();
+    if (at == null ||
+        DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(at)) >=
+            recommendationCacheTtl) {
+      return null;
+    }
+    return entry;
+  }
+
+  /// Stores a TMDB answer under [key], stamped with the time it arrived.
+  Future<void> cacheRecommendation(String key, Map<String, dynamic> value) {
+    _recommendationCache
+      ..remove(key)
+      ..[key] = {...value, 'at': DateTime.now().millisecondsSinceEpoch};
+    while (_recommendationCache.length > _maxRecommendationCacheEntries) {
+      _recommendationCache.remove(_recommendationCache.keys.first);
+    }
+    final payload = jsonEncode(_recommendationCache);
+    final operation = _pendingRecommendationCache.then((_) async {
+      if (!await preferences.setString(_recommendationCacheKey, payload)) {
+        throw StateError('Could not save the recommendation cache.');
+      }
+    });
+    _pendingRecommendationCache = operation.catchError((Object _) {});
+    return operation;
+  }
 
   /// How many of a series' episodes are watched, as watched and total, or null
   /// for a series whose episodes have never been listed.

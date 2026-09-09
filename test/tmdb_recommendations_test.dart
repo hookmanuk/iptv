@@ -5,13 +5,20 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:iptv/channel.dart';
+import 'package:iptv/channel_tile.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
+import 'package:iptv/media_info_dialog.dart';
 import 'package:iptv/tmdb_api.dart';
 import 'package:iptv/tmdb_recommendations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  // The lists the app asks for: films, documentaries, and TV.
+  const movies = (kind: MediaKind.movie, documentaries: false);
+  const documentaries = (kind: MediaKind.movie, documentaries: true);
+  const series = (kind: MediaKind.series, documentaries: false);
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   test('requests direct TMDB recommendations for each watched seed', () async {
@@ -161,24 +168,18 @@ void main() {
       );
       addTearDown(recommendations.dispose);
 
-      await recommendations.load(MediaKind.movie);
+      await recommendations.load(movies);
 
-      expect(recommendations.forKind(MediaKind.movie), [newer, older]);
+      expect(recommendations.forScope(movies), [newer, older]);
       expect(
-        recommendations.forKind(
-          MediaKind.movie,
+        recommendations.forScope(
+          movies,
           sort: RecommendationSort.mostRecommended,
         ),
         [older, newer],
       );
-      expect(
-        recommendations.subtitleFor(MediaKind.movie, newer),
-        '2 matches · best #2',
-      );
-      expect(
-        recommendations.subtitleFor(MediaKind.movie, older),
-        '2 matches · best #1',
-      );
+      expect(recommendations.subtitleFor(movies, newer), '2 matches · best #2');
+      expect(recommendations.subtitleFor(movies, older), '2 matches · best #1');
     },
   );
 
@@ -200,6 +201,9 @@ void main() {
     );
     await library.replace(const [seed, result], 'Test');
     await library.markWatched(seed.url);
+    // Wide enough for the info panel to sit beside the browser.
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       IptvApp(
         library: library,
@@ -219,12 +223,332 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byType(DropdownButtonFormField<String>));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Recommended').last);
+    await tester.tap(find.text('Recommended Movies').last);
     await tester.pumpAndSettle();
 
     expect(find.byKey(ValueKey('channel-${result.url}')), findsOneWidget);
-    expect(find.text('#6'), findsOneWidget);
+    expect(find.byKey(const Key('recommendation-priority')), findsOneWidget);
+    expect(find.text('#6'), findsNothing);
     expect(find.textContaining('Connect'), findsNothing);
+
+    // Not interested takes the row out of the list for good.
+    await tester.longPress(find.text(result.name));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Not interested'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(ValueKey('channel-${result.url}')), findsNothing);
+    expect(library.isNotInterested(result.url), isTrue);
+  });
+
+  testWidgets('documentaries and films recommend from their own history', (
+    tester,
+  ) async {
+    final library = Library(await SharedPreferences.getInstance());
+    const filmSeed = Channel(
+      name: 'Seed Film (2020)',
+      url: 'https://example.com/movie/seed-film.mkv',
+      group: 'Action',
+      kind: MediaKind.movie,
+      metadata: {},
+    );
+    const documentarySeed = Channel(
+      name: 'Seed Doc (2021)',
+      url: 'https://example.com/movie/seed-doc.mkv',
+      group: 'VOD - Documentaries',
+      kind: MediaKind.movie,
+      metadata: {},
+    );
+    const film = Channel(
+      name: 'A Film (2025)',
+      url: 'https://example.com/movie/1.mkv',
+      group: 'Action',
+      kind: MediaKind.movie,
+      metadata: {'tmdbId': '20'},
+    );
+    // Named a documentary by genre alone, with no category to say so.
+    const documentary = Channel(
+      name: 'A Deep Dive (2024)',
+      url: 'https://example.com/movie/2.mkv',
+      group: 'New Releases',
+      kind: MediaKind.movie,
+      metadata: {'tmdbId': '21', 'genre': 'Documentary'},
+    );
+    await library.replace(const [
+      filmSeed,
+      documentarySeed,
+      film,
+      documentary,
+    ], 'Test');
+    await library.markWatched(filmSeed.url);
+    await library.markWatched(documentarySeed.url);
+
+    final seeded = <List<String>>[];
+    await tester.pumpWidget(
+      IptvApp(
+        library: library,
+        recommendationLoader: (_, sources) async {
+          final titles = [for (final source in sources) source.title];
+          seeded.add(titles);
+          // TMDB answers about whatever it was asked about.
+          return [
+            if (titles.contains('Seed Doc'))
+              TmdbTrendingItem(
+                {'a deep dive'},
+                tmdbId: 21,
+                firstAired: DateTime(2024),
+                recommendationRank: 1,
+              ),
+            if (titles.contains('Seed Film'))
+              TmdbTrendingItem(
+                {'a film'},
+                tmdbId: 20,
+                firstAired: DateTime(2025),
+                recommendationRank: 1,
+              ),
+          ];
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Recommended Movies').last);
+    await tester.pumpAndSettle();
+
+    // Films are recommended by the films watched, and nothing else.
+    expect(seeded.last, ['Seed Film']);
+    expect(find.byKey(ValueKey('channel-${film.url}')), findsOneWidget);
+    expect(find.byKey(ValueKey('channel-${documentary.url}')), findsNothing);
+
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Recommended Documentaries').last);
+    await tester.pumpAndSettle();
+
+    expect(seeded.last, ['Seed Doc']);
+    expect(find.byKey(ValueKey('channel-${documentary.url}')), findsOneWidget);
+    expect(find.byKey(ValueKey('channel-${film.url}')), findsNothing);
+  });
+
+  test('a documentary list with nothing watched asks TMDB nothing', () async {
+    final library = Library(await SharedPreferences.getInstance());
+    const film = Channel(
+      name: 'Seed Film (2020)',
+      url: 'https://example.com/movie/seed-film.mkv',
+      group: 'Action',
+      kind: MediaKind.movie,
+      metadata: {},
+    );
+    await library.replace(const [film], 'Test');
+    await library.markWatched(film.url);
+    var asked = false;
+    final recommendations = TmdbRecommendations(
+      library: library,
+      credentials: const TmdbCredentials(),
+      loader: (_, _) async {
+        asked = true;
+        return const [];
+      },
+    );
+    addTearDown(recommendations.dispose);
+
+    expect(recommendations.hasSources(movies), isTrue);
+    expect(recommendations.hasSources(documentaries), isFalse);
+
+    await recommendations.load(documentaries);
+
+    expect(asked, isFalse);
+    expect(recommendations.forScope(documentaries), isEmpty);
+  });
+
+  test('a longer, brighter bar means a stronger recommendation', () {
+    const best = RecommendationPriority(rank: 1, matches: 3, label: '');
+    const weak = RecommendationPriority(rank: 20, matches: 1, label: '');
+
+    expect(best.fill, 1.0);
+    expect(weak.fill, lessThan(best.fill));
+    expect(best.outline, greaterThan(weak.outline));
+    expect(best.brightness, greaterThan(weak.brightness));
+    expect(best.brightness, 1.0);
+  });
+
+  test('a watched title is asked about once a day, not once a load', () async {
+    var searches = 0;
+    var lookups = 0;
+    final client = MockClient((request) async {
+      if (request.url.path == '/3/search/movie') {
+        searches++;
+        return http.Response(
+          jsonEncode({
+            'results': [
+              {'id': 10, 'title': 'Seed Film', 'release_date': '2020-01-01'},
+            ],
+          }),
+          200,
+        );
+      }
+      lookups++;
+      return http.Response(
+        jsonEncode({
+          'results': [
+            {'id': 20, 'title': 'A Film', 'release_date': '2025-01-01'},
+          ],
+        }),
+        200,
+      );
+    });
+    final library = Library(await SharedPreferences.getInstance());
+    const seed = Channel(
+      name: 'Seed Film (2020)',
+      url: 'https://example.com/movie/seed.mkv',
+      kind: MediaKind.movie,
+      metadata: {},
+    );
+    const result = Channel(
+      name: 'A Film (2025)',
+      url: 'https://example.com/movie/1.mkv',
+      kind: MediaKind.movie,
+      metadata: {'tmdbId': '20'},
+    );
+    await library.replace(const [seed, result], 'Test');
+    await library.markWatched(seed.url);
+
+    final api = TmdbApi(client, apiKey: 'key');
+    final gathered = <TmdbTrendingItem>[];
+    for (var pass = 0; pass < 2; pass++) {
+      final recommendations = TmdbRecommendations(
+        library: library,
+        credentials: const TmdbCredentials(),
+        loader: (kind, sources) async {
+          final ids = <int>[];
+          for (final source in sources) {
+            final key =
+                '${kind.name}|${normalizeMediaTitle(source.title)}|'
+                '${source.year ?? ''}';
+            final cached = library.cachedRecommendation(key);
+            if (cached != null) {
+              for (final item in (cached['items'] as List?) ?? const []) {
+                final parsed = TmdbTrendingItem.fromJson(item);
+                if (parsed != null) gathered.add(parsed);
+              }
+              continue;
+            }
+            final id = await api.searchId(kind, source);
+            if (id == null) continue;
+            ids.add(id);
+            final items = await api.recommendationsForId(kind, id);
+            gathered.addAll(items);
+            await library.cacheRecommendation(key, {
+              'id': id,
+              'items': [for (final item in items) item.toJson()],
+            });
+          }
+          return gathered;
+        },
+      );
+      addTearDown(recommendations.dispose);
+      await recommendations.load(movies);
+      expect(recommendations.forScope(movies), [result]);
+    }
+
+    expect(searches, 1);
+    expect(lookups, 1);
+  });
+
+  testWidgets('the info panel spells out why a title is recommended', (
+    tester,
+  ) async {
+    final library = Library(await SharedPreferences.getInstance());
+    const channel = Channel(
+      name: 'A Film (2025)',
+      url: 'https://example.com/movie/1.mkv',
+      kind: MediaKind.movie,
+      metadata: {},
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaInfoPanel(
+          channel: channel,
+          library: library,
+          recommendation: '2 matches · best #1',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('recommendation-note')), findsOneWidget);
+    expect(find.text('2 matches · best #1'), findsOneWidget);
+  });
+
+  testWidgets('the info panel claims nothing outside Recommended', (
+    tester,
+  ) async {
+    final library = Library(await SharedPreferences.getInstance());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaInfoPanel(
+          channel: const Channel(
+            name: 'A Film (2025)',
+            url: 'https://example.com/movie/1.mkv',
+            kind: MediaKind.movie,
+            metadata: {},
+          ),
+          library: library,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('recommendation-note')), findsNothing);
+  });
+
+  test('the most recently watched episode leads the series seeds', () async {
+    final library = Library(await SharedPreferences.getInstance());
+    const first = Channel(
+      name: 'First Series',
+      url: 'https://example.com/series/first',
+      kind: MediaKind.series,
+      metadata: {},
+    );
+    const second = Channel(
+      name: 'Second Series',
+      url: 'https://example.com/series/second',
+      kind: MediaKind.series,
+      metadata: {},
+    );
+    await library.replace(const [first, second], 'Test');
+    await library.rememberSeriesEpisodes(first.url, const [
+      Channel(
+        name: 'A',
+        url: 'https://example.com/episode/a.mkv',
+        kind: MediaKind.movie,
+        metadata: {},
+      ),
+    ]);
+    await library.rememberSeriesEpisodes(second.url, const [
+      Channel(
+        name: 'B',
+        url: 'https://example.com/episode/b.mkv',
+        kind: MediaKind.movie,
+        metadata: {},
+      ),
+    ]);
+    await library.recordProgress(
+      'https://example.com/episode/b.mkv',
+      const Duration(minutes: 5),
+      const Duration(minutes: 50),
+    );
+    await library.recordProgress(
+      'https://example.com/episode/a.mkv',
+      const Duration(minutes: 5),
+      const Duration(minutes: 50),
+    );
+
+    expect(library.seriesUrlsWithProgress, [first.url, second.url]);
   });
 
   test('recommendation sort is remembered across library instances', () async {
@@ -281,8 +605,8 @@ void main() {
     );
     addTearDown(recommendations.dispose);
 
-    await recommendations.load(MediaKind.series);
+    await recommendations.load(series);
 
-    expect(recommendations.forKind(MediaKind.series), [recommended]);
+    expect(recommendations.forScope(series), [recommended]);
   });
 }

@@ -54,6 +54,14 @@ class Channel {
   /// listed, described and resumed as part of its series.
   bool get isEpisode => metadata['episode'] == 'true';
 
+  /// True for a factual title, by the only evidence a catalogue gives: the
+  /// category the provider filed it under, or the genre it named. The prefix
+  /// covers the spellings providers use — documentary, documentaries,
+  /// documentaire, documental — without matching anything else.
+  bool get isDocumentary =>
+      group.toLowerCase().contains('document') ||
+      (metadata['genre']?.toLowerCase().contains('document') ?? false);
+
   /// The provider's own score out of ten, when the catalogue carried one.
   /// Values a provider gives out of five are left alone: they are shown as
   /// they were supplied rather than being rescaled into a different scale.
