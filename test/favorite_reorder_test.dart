@@ -34,8 +34,9 @@ void main() {
   List<String> order(Library store) =>
       store.favoriteChannels.map((channel) => channel.name).toList();
 
-  Finder tileFor(String name) =>
-      find.byKey(ValueKey('favorite-https://example.com/${name.toLowerCase()}'));
+  Finder tileFor(String name) => find.byKey(
+    ValueKey('favorite-https://example.com/${name.toLowerCase()}'),
+  );
 
   /// Tiles are sized so this width gives exactly four columns, which is what
   /// up and down move a favourite by.
@@ -167,7 +168,9 @@ void main() {
     await pumpHome(tester, store);
     await startReordering(tester);
 
-    final gesture = await tester.startGesture(tester.getCenter(tileFor('News')));
+    final gesture = await tester.startGesture(
+      tester.getCenter(tileFor('News')),
+    );
     // Hold past the long-press delay before the drag starts.
     await tester.pump(const Duration(milliseconds: 400));
     await gesture.moveTo(tester.getCenter(tileFor('Films')));
@@ -208,21 +211,28 @@ void main() {
     ]);
   });
 
-  test('moving a favourite ignores entries the playlist no longer has', () async {
-    SharedPreferences.setMockInitialValues({});
-    final store = Library(await SharedPreferences.getInstance());
-    await store.replace([channelAt(0), channelAt(1), channelAt(2)], 'Playlist');
-    for (var i = 0; i < 3; i++) {
-      await store.toggleFavorite(channelAt(i));
-    }
-    // A playlist without Sport keeps its favourite entry out of the grid.
-    await store.replace([channelAt(0), channelAt(2)], 'Playlist');
-    expect(order(store), ['News', 'Films']);
+  test(
+    'moving a favourite ignores entries the playlist no longer has',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = Library(await SharedPreferences.getInstance());
+      await store.replace([
+        channelAt(0),
+        channelAt(1),
+        channelAt(2),
+      ], 'Playlist');
+      for (var i = 0; i < 3; i++) {
+        await store.toggleFavorite(channelAt(i));
+      }
+      // A playlist without Sport keeps its favourite entry out of the grid.
+      await store.replace([channelAt(0), channelAt(2)], 'Playlist');
+      expect(order(store), ['News', 'Films']);
 
-    await store.moveFavorite(
-      store.favoriteChannels.first.url,
-      store.favoriteChannels.last.url,
-    );
-    expect(order(store), ['Films', 'News']);
-  });
+      await store.moveFavorite(
+        store.favoriteChannels.first.url,
+        store.favoriteChannels.last.url,
+      );
+      expect(order(store), ['Films', 'News']);
+    },
+  );
 }

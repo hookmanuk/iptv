@@ -15,26 +15,30 @@ class MediaCard extends StatefulWidget {
   const MediaCard({
     super.key,
     required this.channel,
-    required this.favorite,
     required this.onPlay,
-    required this.onToggleFavorite,
+    this.favorite = false,
+    this.onToggleFavorite,
     this.onMenu,
     this.onLeftEdge,
+    this.onRightEdge,
     this.subtitle,
-    this.favoriteTooltip,
     this.watched = false,
     this.progress = 0,
     this.autofocus = false,
     this.focusNode,
     this.onMoveBy,
+    this.icons = true,
     this.scale = 1,
     this.keyPrefix = 'card',
   });
 
   final Channel channel;
-  final bool favorite;
   final VoidCallback onPlay;
-  final VoidCallback onToggleFavorite;
+
+  /// The star, for a channel that can carry one. Films and series cannot, so
+  /// their cards leave the corner of the icon line empty.
+  final bool favorite;
+  final VoidCallback? onToggleFavorite;
 
   /// Opens the card's menu — the remote's menu button, a long press, or a
   /// right-click — as a row in the browser does.
@@ -44,13 +48,15 @@ class MediaCard extends StatefulWidget {
   /// rows to the channel browser rather than nowhere.
   final VoidCallback? onLeftEdge;
 
+  /// Supplied to the last card in a row: right from there has nothing further
+  /// along to reach, so the row answers rather than handing the highlight
+  /// down to the row below, which is not what right means.
+  final VoidCallback? onRightEdge;
+
   /// Written under the name in place of the category — the series an episode
   /// came out of, or what a title was recommended from.
   final String? subtitle;
 
-  /// Overrides the star's wording, so an episode can say that the star acts
-  /// on the whole series.
-  final String? favoriteTooltip;
   final bool watched;
   final double progress;
   final bool autofocus;
@@ -60,6 +66,12 @@ class MediaCard extends StatefulWidget {
   /// Shift with an arrow key does without turning reorder mode on. Null for
   /// every row but the favourites, whose order is the only one to edit.
   final ValueChanged<int>? onMoveBy;
+
+  /// Whether the caption carries its line of icons. The favourites row turns
+  /// it off: every card there is a live channel, which has no score and no
+  /// kind worth naming, and a star on one would only repeat the heading it
+  /// sits under.
+  final bool icons;
 
   /// How much of the full card size this one is drawn at. Everything written
   /// on a card scales with it, so a short window carries smaller cards rather
@@ -93,12 +105,23 @@ class MediaCard extends StatefulWidget {
   static const captionTop = 6.0;
   static const titleHeight = titleSize * titleLeading * titleLines;
   static const captionHeight =
-      captionTop + titleHeight + subtitleSize * subtitleLeading + iconRowHeight;
+      captionTop +
+      titleHeight +
+      subtitleSize * subtitleLeading +
+      iconRowHeight +
+      // The foot of the card is as clear as its head: the same margin the
+      // artwork keeps from the card's edges.
+      posterInset;
 
   /// The margin around the artwork — a twentieth of the card's width — so the
   /// picture sits on the card rather than running off its edges. The card is
   /// that much taller for it, which keeps the poster's own shape exact.
   static const posterInset = width * 0.05;
+
+  /// The height of a card whose artwork is square rather than a poster, which
+  /// is what the favourites row — live channels, badges and not posters — is
+  /// built to. It carries no icon line either, so that comes off as well.
+  static const squareHeight = width + captionHeight - iconRowHeight;
   static const _posterWidth = width - posterInset * 2;
   static const height =
       _posterWidth * posterRatio + posterInset * 2 + captionHeight;
@@ -164,6 +187,10 @@ class _MediaCardState extends State<MediaCard> {
     }
     if (key == LogicalKeyboardKey.arrowLeft && widget.onLeftEdge != null) {
       widget.onLeftEdge!();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight && widget.onRightEdge != null) {
+      widget.onRightEdge!();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -278,8 +305,8 @@ class _MediaCardState extends State<MediaCard> {
           padding: EdgeInsets.fromLTRB(
             10 * widget.scale,
             MediaCard.captionTop * widget.scale,
-            6 * widget.scale,
-            0,
+            10 * widget.scale,
+            inset,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -318,76 +345,80 @@ class _MediaCardState extends State<MediaCard> {
               // What used to sit over the artwork has a line of its own under
               // the name, so nothing is written across the picture. They read
               // as one group rather than as corners, so they sit together in
-              // the middle of it.
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (rating != null) ...[
-                    Icon(
-                      Icons.star_rounded,
-                      size: 18 * widget.scale,
-                      color: colors.primary,
-                    ),
-                    SizedBox(width: 3 * widget.scale),
-                    Text(
-                      formatRating(rating),
-                      style: TextStyle(
-                        fontSize: 16 * widget.scale,
-                        fontWeight: FontWeight.w600,
-                        color: colors.primary,
-                      ),
-                    ),
-                    SizedBox(width: 12 * widget.scale),
-                  ],
-                  // A series opens an episode list rather than playing, so
-                  // the card says which kind of thing it is.
-                  if (channel.kind != MediaKind.live)
-                    Icon(
-                      channel.kind == MediaKind.series
-                          ? Icons.video_library_rounded
-                          : Icons.movie_rounded,
-                      size: 18 * widget.scale,
-                      color: Colors.white54,
-                    ),
-                  if (widget.watched) ...[
-                    SizedBox(width: 12 * widget.scale),
-                    Icon(
-                      Icons.check_circle_rounded,
-                      size: 18 * widget.scale,
-                      color: colors.primary,
-                    ),
-                  ],
-                  SizedBox(width: 4 * widget.scale),
-                  // Touch and mouse keep a direct favourite action; a remote
-                  // gets one stop per card and reaches the star from the menu.
-                  ExcludeFocus(
-                    child: IconButton(
-                      tooltip:
-                          widget.favoriteTooltip ??
-                          (widget.favorite
-                              ? 'Remove favourite'
-                              : 'Add favourite'),
-                      onPressed: widget.onToggleFavorite,
-                      style: IconButton.styleFrom(
-                        minimumSize: Size.square(
-                          MediaCard.iconRowHeight * widget.scale,
+              // the middle of it. The line is as tall whether or not there is
+              // a star on it, so that the card's foot stays where it is.
+              if (widget.icons)
+                SizedBox(
+                  height: MediaCard.iconRowHeight * widget.scale,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      if (rating != null) ...[
+                        Icon(
+                          Icons.star_rounded,
+                          size: 18 * widget.scale,
+                          color: colors.primary,
                         ),
-                        padding: EdgeInsets.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      iconSize: 24 * widget.scale,
-                      icon: Icon(
-                        widget.favorite
-                            ? Icons.star_rounded
-                            : Icons.star_outline_rounded,
-                        color: widget.favorite
-                            ? colors.primary
-                            : Colors.white38,
-                      ),
-                    ),
+                        SizedBox(width: 3 * widget.scale),
+                        Text(
+                          formatRating(rating),
+                          style: TextStyle(
+                            fontSize: 16 * widget.scale,
+                            fontWeight: FontWeight.w600,
+                            color: colors.primary,
+                          ),
+                        ),
+                        SizedBox(width: 12 * widget.scale),
+                      ],
+                      // A series opens an episode list rather than playing, so
+                      // the card says which kind of thing it is.
+                      if (channel.kind != MediaKind.live)
+                        Icon(
+                          channel.kind == MediaKind.series
+                              ? Icons.video_library_rounded
+                              : Icons.movie_rounded,
+                          size: 18 * widget.scale,
+                          color: Colors.white54,
+                        ),
+                      if (widget.watched) ...[
+                        SizedBox(width: 12 * widget.scale),
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 18 * widget.scale,
+                          color: colors.primary,
+                        ),
+                      ],
+                      SizedBox(width: 4 * widget.scale),
+                      // Touch and mouse keep a direct favourite action; a remote
+                      // gets one stop per card and reaches the star from the menu.
+                      if (widget.onToggleFavorite case final toggle?)
+                        ExcludeFocus(
+                          child: IconButton(
+                            tooltip: widget.favorite
+                                ? 'Remove favourite'
+                                : 'Add favourite',
+                            onPressed: toggle,
+                            style: IconButton.styleFrom(
+                              minimumSize: Size.square(
+                                MediaCard.iconRowHeight * widget.scale,
+                              ),
+                              padding: EdgeInsets.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            iconSize: 24 * widget.scale,
+                            icon: Icon(
+                              widget.favorite
+                                  ? Icons.star_rounded
+                                  : Icons.star_outline_rounded,
+                              color: widget.favorite
+                                  ? colors.primary
+                                  : Colors.white38,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                ],
-              ),
+                ),
             ],
           ),
         ),
@@ -396,12 +427,19 @@ class _MediaCardState extends State<MediaCard> {
   }
 }
 
+/// Asks a row to bounce, which is what the end of it answers with: there is
+/// nothing further along to move to, so the row gives and comes back rather
+/// than handing the highlight to the row below.
+class RowBounce extends ChangeNotifier {
+  void bounce() => notifyListeners();
+}
+
 /// One horizontally scrolling row of the home screen: a heading and the cards
 /// under it, or a line of text where the row has nothing to show yet.
 ///
 /// The list is built lazily, so a row drawn from a catalogue of thousands
 /// costs only the cards on screen.
-class MediaRow extends StatelessWidget {
+class MediaRow extends StatefulWidget {
   const MediaRow({
     super.key,
     required this.title,
@@ -413,6 +451,8 @@ class MediaRow extends StatelessWidget {
     this.loading = false,
     this.onRetry,
     this.height = MediaCard.height,
+    this.controller,
+    this.bounce,
   });
 
   final String title;
@@ -435,6 +475,78 @@ class MediaRow extends StatelessWidget {
   final VoidCallback? onRetry;
   final double height;
 
+  /// Where the row is scrolled to, kept outside it so that leaving the home
+  /// screen and coming back can put it where it was.
+  final ScrollController? controller;
+
+  /// Rung when the highlight has run out of row. Answered with the same give
+  /// and rebound a touchscreen shows at the end of a list.
+  final RowBounce? bounce;
+
+  @override
+  State<MediaRow> createState() => _MediaRowState();
+}
+
+class _MediaRowState extends State<MediaRow>
+    with SingleTickerProviderStateMixin {
+  /// How far the row gives at its end, and for how long. Short enough to be
+  /// over before a held button's next repeat lands, so running along a row
+  /// does not queue bounces up behind itself.
+  static const _bounceDistance = 26.0;
+  static const _bounceDuration = Duration(milliseconds: 260);
+
+  /// Out and back: away quickly, as if the row were being pulled, then
+  /// settling back over rather more of the time than it left in.
+  static final _bounceCurve = TweenSequence<double>([
+    TweenSequenceItem(
+      tween: Tween(
+        begin: 0.0,
+        end: 1.0,
+      ).chain(CurveTween(curve: Curves.easeOutCubic)),
+      weight: 38,
+    ),
+    TweenSequenceItem(
+      tween: Tween(
+        begin: 1.0,
+        end: 0.0,
+      ).chain(CurveTween(curve: Curves.easeOutBack)),
+      weight: 62,
+    ),
+  ]);
+
+  /// Made here rather than where it is declared: a lazy field would only be
+  /// made when something first reached for it, which for a row that was never
+  /// bounced is its own dispose, by which time there is no ticker to be had.
+  late final AnimationController _bounceController;
+
+  @override
+  void initState() {
+    super.initState();
+    _bounceController = AnimationController(
+      vsync: this,
+      duration: _bounceDuration,
+    );
+    widget.bounce?.addListener(_bounce);
+  }
+
+  @override
+  void didUpdateWidget(MediaRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.bounce != widget.bounce) {
+      oldWidget.bounce?.removeListener(_bounce);
+      widget.bounce?.addListener(_bounce);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.bounce?.removeListener(_bounce);
+    _bounceController.dispose();
+    super.dispose();
+  }
+
+  void _bounce() => _bounceController.forward(from: 0);
+
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -445,18 +557,18 @@ class MediaRow extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                title,
+                widget.title,
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   letterSpacing: 2,
                   color: Colors.white54,
                 ),
               ),
             ),
-            ?trailing,
+            ?widget.trailing,
           ],
         ),
       ),
-      if (loading)
+      if (widget.loading)
         const Padding(
           padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
           child: SizedBox(
@@ -465,21 +577,21 @@ class MediaRow extends StatelessWidget {
             child: CircularProgressIndicator(strokeWidth: 2),
           ),
         )
-      else if (child != null)
-        child!
-      else if (message != null)
+      else if (widget.child != null)
+        widget.child!
+      else if (widget.message != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 24, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                message!,
+                widget.message!,
                 style: const TextStyle(color: Colors.white54, height: 1.5),
               ),
-              if (onRetry != null)
+              if (widget.onRetry != null)
                 TextButton.icon(
-                  onPressed: onRetry,
+                  onPressed: widget.onRetry,
                   icon: const Icon(Icons.refresh),
                   label: const Text('Try again'),
                 ),
@@ -488,16 +600,30 @@ class MediaRow extends StatelessWidget {
         )
       else
         SizedBox(
-          height: height,
-          child: ListView.builder(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            // A remote moves the focus along the row, which only reaches
-            // cards that have been built; a screenful either side of the
-            // viewport keeps the next one there to move on to.
-            cacheExtent: 1200,
-            itemCount: itemCount,
-            itemBuilder: itemBuilder,
+          height: widget.height,
+          // The row itself is what gives at its end, cards and all, so the
+          // whole of it is moved rather than the list scrolled: a list that
+          // is already at its end has nowhere to scroll to.
+          child: AnimatedBuilder(
+            animation: _bounceController,
+            builder: (context, child) => Transform.translate(
+              offset: Offset(
+                -_bounceDistance * _bounceCurve.evaluate(_bounceController),
+                0,
+              ),
+              child: child,
+            ),
+            child: ListView.builder(
+              controller: widget.controller,
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              // A remote moves the focus along the row, which only reaches
+              // cards that have been built; a screenful either side of the
+              // viewport keeps the next one there to move on to.
+              cacheExtent: 1200,
+              itemCount: widget.itemCount,
+              itemBuilder: widget.itemBuilder,
+            ),
           ),
         ),
     ],

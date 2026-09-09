@@ -103,7 +103,9 @@ void main() {
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
-    final middle = find.byKey(const ValueKey('channel-https://example.com/two'));
+    final middle = find.byKey(
+      const ValueKey('channel-https://example.com/two'),
+    );
     Focus.of(tester.element(middle)).requestFocus();
     await tester.pumpAndSettle();
 
@@ -221,7 +223,20 @@ void main() {
 
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
-    expect(Focus.of(tester.element(row)).hasPrimaryFocus, isTrue);
+    // Browse All is a question about which part of the catalogue to look at,
+    // so it lands on the category rather than on the first row under it.
+    expect(row, findsOneWidget);
+    expect(
+      find
+          .ancestor(
+            of: find.byWidget(
+              FocusManager.instance.primaryFocus!.context!.widget,
+            ),
+            matching: find.byType(DropdownButtonFormField<String>),
+          )
+          .evaluate(),
+      isNotEmpty,
+    );
 
     await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();

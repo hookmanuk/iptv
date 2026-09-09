@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
+import 'package:iptv/media_card.dart';
 import 'package:iptv/tmdb_api.dart';
 import 'package:iptv/tmdb_recommendations.dart';
 import 'package:iptv/xtream_api.dart';
@@ -186,7 +188,6 @@ void main() {
     matchOnThisIsolate();
     final store = await libraryWith();
     await store.toggleFavorite(live);
-    await store.toggleFavorite(seriesChannel);
     await store.markWatched(seedFilm.url);
     await store.markWatched(seedDocumentary.url);
     await tester.binding.setSurfaceSize(const Size(1200, 2400));
@@ -201,9 +202,9 @@ void main() {
     expect(rowTitled('TRENDING MOVIES'), findsOneWidget);
     expect(rowTitled('TRENDING DOCUMENTARIES'), findsOneWidget);
     expect(rowTitled('TRENDING TV'), findsNothing);
-    // No film is starred, so the favourites row keeps its heading and says so.
-    expect(rowTitled('FAVOURITES'), findsOneWidget);
-    expect(find.text('No favourites of this kind.'), findsOneWidget);
+    // Only live channels can be starred, so the favourites row belongs to
+    // Live and to All, and stands down under the other two.
+    expect(rowTitled('FAVOURITES'), findsNothing);
 
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
@@ -212,6 +213,7 @@ void main() {
     expect(rowTitled('TRENDING MOVIES'), findsNothing);
     expect(rowTitled('TRENDING DOCUMENTARIES'), findsNothing);
     expect(rowTitled('RECOMMENDED MOVIES'), findsNothing);
+    expect(rowTitled('FAVOURITES'), findsNothing);
     expect(find.text('A Series'), findsWidgets);
 
     await tester.tap(find.text('Live'));
@@ -220,6 +222,7 @@ void main() {
     // Live has no TMDB equivalent, so the favourites are all it leaves.
     expect(rowTitled('TRENDING TV'), findsNothing);
     expect(rowTitled('IN PROGRESS'), findsNothing);
+    expect(rowTitled('FAVOURITES'), findsOneWidget);
     expect(find.text('World News'), findsOneWidget);
   });
 
@@ -230,7 +233,10 @@ void main() {
     final store = await libraryWith();
     await store.markWatched(seedFilm.url);
     await store.markWatched(seedDocumentary.url);
-    await store.rememberSeriesEpisodes(seriesChannel.url, const [episode]);
+    await store.rememberSeriesEpisodes(seriesChannel.url, const [
+      episode,
+      secondEpisode,
+    ]);
     await store.recordProgress(
       episode.url,
       const Duration(minutes: 20),
@@ -242,14 +248,24 @@ void main() {
     await tester.pumpWidget(appWith(store));
     await tester.pumpAndSettle();
 
-    final card = find.byKey(
-      const ValueKey('card-${'https://example.com/series/10.mkv'}'),
-    );
+    // The series is what carries on, so the episode is marked from the list
+    // its card opens.
+    final card = find
+        .byKey(const ValueKey('card-${'https://example.com/series/12'}'))
+        .first;
     await tester.ensureVisible(card);
     await tester.pumpAndSettle();
-    await tester.longPress(card);
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    await tester.longPress(
+      find.byKey(
+        const ValueKey('channel-${'https://example.com/series/10.mkv'}'),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Mark as watched'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('detail-back')));
     await tester.pumpAndSettle();
 
     expect(store.isWatched(episode.url), isTrue);
@@ -259,9 +275,13 @@ void main() {
     expect(rowTitled('TRENDING TV'), findsOneWidget);
     expect(rowTitled('RECOMMENDED MOVIES'), findsOneWidget);
     expect(rowTitled('RECOMMENDED DOCUMENTARIES'), findsOneWidget);
-    // One episode of six watched leaves the series part-way through, so it
+    // One episode of two watched leaves the series part-way through, so it
     // stays in the queue — as the series, not as the episode just finished.
     expect(rowTitled('IN PROGRESS'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('card-${'https://example.com/series/12'}')),
+      findsWidgets,
+    );
   });
 
   testWidgets('Browse All opens the sidebar and the close button hides it', (
@@ -436,5 +456,113 @@ void main() {
     // A live channel has nothing worth describing, so it opens in the player.
     expect(find.byTooltip('Close player'), findsOneWidget);
     expect(find.text('MOVIE INFO'), findsNothing);
+  });
+
+  /// A library of films, every one of them part-way through, so that the
+  /// In Progress row is longer than a screenful and can be scrolled along.
+  Future<Library> longRowLibrary() async {
+    final store = Library(await SharedPreferences.getInstance());
+    final films = [
+      for (var i = 1; i <= 8; i++)
+        Channel(
+          name: 'Film $i',
+          url: 'https://example.com/movie/long-$i.mkv',
+          group: 'Drama',
+          kind: MediaKind.movie,
+        ),
+    ];
+    await store.replace(films, 'example.com', account: account);
+    await store.setBrowserOnStart(false);
+    for (final film in films) {
+      await store.recordProgress(
+        film.url,
+        const Duration(minutes: 20),
+        const Duration(hours: 1),
+      );
+    }
+    return store;
+  }
+
+  /// Where a row is scrolled to, read from the list inside it.
+  double rowOffset(WidgetTester tester, String title) => tester
+      .widget<ListView>(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text(title, skipOffstage: false),
+            matching: find.byType(MediaRow, skipOffstage: false),
+          ),
+          matching: find.byType(ListView, skipOffstage: false),
+        ),
+      )
+      .controller!
+      .offset;
+
+  testWidgets('right at the end of a row bounces rather than dropping a row', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await longRowLibrary();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    // The row runs most recently watched first, so film 1 is its far end.
+    final last = find.byKey(
+      const ValueKey('card-https://example.com/movie/long-1.mkv'),
+      skipOffstage: false,
+    );
+    Focus.of(tester.element(last)).requestFocus();
+    await tester.pumpAndSettle();
+    final row = find.byType(MediaRow).first;
+    final before = tester.getTopLeft(row);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    // Part way through the bounce the row has given ground.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(rowOffset(tester, 'IN PROGRESS'), greaterThan(0));
+    // The highlight has stayed put rather than dropping onto the row below.
+    expect(Focus.of(tester.element(last)).hasPrimaryFocus, isTrue);
+
+    await tester.pumpAndSettle();
+    // And the row has come back to where it was.
+    expect(tester.getTopLeft(row), before);
+    expect(Focus.of(tester.element(last)).hasPrimaryFocus, isTrue);
+  });
+
+  testWidgets("leaving a card's details lands back on it, row and all", (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await longRowLibrary();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    // Focusing a card part-way along the row scrolls the row to it.
+    final card = find.byKey(
+      const ValueKey('card-https://example.com/movie/long-2.mkv'),
+      skipOffstage: false,
+    );
+    Focus.of(tester.element(card)).requestFocus();
+    await tester.pumpAndSettle();
+    final offset = rowOffset(tester, 'IN PROGRESS');
+    expect(offset, greaterThan(0));
+
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(find.text('MOVIE INFO'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('detail-back')));
+    await tester.pumpAndSettle();
+
+    // The row is where it was left, and the card that was opened has the
+    // highlight back rather than the head of the row taking it.
+    expect(rowOffset(tester, 'IN PROGRESS'), offset);
+    expect(Focus.of(tester.element(card)).hasPrimaryFocus, isTrue);
   });
 }

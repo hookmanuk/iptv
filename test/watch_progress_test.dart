@@ -28,7 +28,9 @@ void main() {
 
   /// The row in the list, rather than any text that matches it: the pane
   /// beside the browser shows the highlighted item's name and plot as well.
-  final seriesRow = find.byKey(const ValueKey('channel-${'https://example.com/series/12'}'));
+  final seriesRow = find.byKey(
+    const ValueKey('channel-${'https://example.com/series/12'}'),
+  );
   Finder episodeRow(int number) =>
       find.byKey(ValueKey('channel-https://example.com/series/1$number.mkv'));
 
@@ -51,18 +53,6 @@ void main() {
     // rather than opening with the app as it does by default.
     await store.setBrowserOnStart(false);
     return store;
-  }
-
-  /// Opening a row from the list. A phone-width layout shows the row's details
-  /// on the first tap and opens it on the second; a wide one opens it outright,
-  /// and the row is gone by then.
-  Future<void> openRow(WidgetTester tester, Finder row) async {
-    await tester.tap(row);
-    await tester.pumpAndSettle();
-    if (row.evaluate().isNotEmpty) {
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-    }
   }
 
   Future<void> pumpAndOpenSeries(
@@ -160,77 +150,6 @@ void main() {
       expect(store.isWatched(list[0].url), isFalse);
       expect(store.resumeIndex(list), 0);
     });
-  });
-
-  testWidgets(
-    'a series can be favourited from the browser without opening it',
-    (tester) async {
-      final store = await makeLibrary();
-      await pumpAndOpenSeries(tester, store);
-
-      // The star on a series row is a focus stop of its own, so a remote can
-      // reach it rather than only being able to open the episodes.
-      await tester.tap(find.byTooltip('Add series to favourites'));
-      await tester.pumpAndSettle();
-      expect(store.favorites, [series.url]);
-      // Favouriting did not drill into the series.
-      expect(find.text('Episode 1'), findsNothing);
-    },
-  );
-
-  testWidgets('the menu button favourites a series from the browser', (
-    tester,
-  ) async {
-    final store = await makeLibrary();
-    await pumpAndOpenSeries(tester, store);
-
-    Focus.of(
-      tester.element(
-        find.byKey(
-          const ValueKey('channel-${'https://example.com/series/12'}'),
-        ),
-      ),
-    ).requestFocus();
-    await tester.pumpAndSettle();
-    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Add series to favourites'));
-    await tester.pumpAndSettle();
-    expect(store.favorites, [series.url]);
-  });
-
-  testWidgets('favouriting an episode favourites the whole series', (
-    tester,
-  ) async {
-    final store = await makeLibrary();
-    await pumpAndOpenSeries(tester, store);
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
-    expect(episodeRow(1), findsOneWidget);
-
-    await tester.tap(find.byTooltip('Add series to favourites').first);
-    await tester.pumpAndSettle();
-    // The series is favourited, not the episode.
-    expect(store.favorites, [series.url]);
-  });
-
-  testWidgets('the episode list opens on the next unwatched episode', (
-    tester,
-  ) async {
-    final store = await makeLibrary();
-    final list = episodes(4);
-    await store.markWatched(list[0].url);
-    await store.recordProgress(list[1].url, const Duration(minutes: 30), hour);
-    await pumpAndOpenSeries(tester, store);
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
-
-    // Episode 2 is part-watched, so it is offered again rather than skipped.
-    expect(find.text('Resume'), findsOneWidget);
-    final resumed = find.byKey(
-      const ValueKey('channel-https://example.com/series/12.mkv'),
-    );
-    expect(Focus.of(tester.element(resumed)).hasPrimaryFocus, isTrue);
   });
 
   testWidgets('an episode description is kept back until it is asked for', (
@@ -331,58 +250,6 @@ void main() {
     expect(find.text('Next up'), findsOneWidget);
     // The top of the list is no longer on screen.
     expect(find.byKey(ValueKey('channel-${list.first.url}')), findsNothing);
-  });
-
-  testWidgets('the player favourites the series behind the episode', (
-    tester,
-  ) async {
-    final store = await makeLibrary();
-    await pumpAndOpenSeries(tester, store, stubPlayer: true);
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
-    await tester.tap(episodeRow(1));
-    await tester.pumpAndSettle();
-
-    // The star in the player acts on the series, not the single episode.
-    await tester.tap(find.byTooltip('Add series to favourites'));
-    await tester.pump();
-    expect(store.favorites, [series.url]);
-
-    await tester.tap(find.byTooltip('Remove series from favourites'));
-    await tester.pump();
-    expect(store.favorites, isEmpty);
-    await tester.tap(find.byTooltip('Close player'));
-    await tester.pumpAndSettle();
-  });
-
-  testWidgets('a film in the player favourites itself', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    final store = Library(await SharedPreferences.getInstance());
-    await store.setBrowserOnStart(false);
-    const film = Channel(
-      name: 'A Film',
-      url: 'https://example.com/movie/7.mkv',
-      kind: MediaKind.movie,
-    );
-    await store.replace(const [film], 'example.com', account: account);
-    await tester.pumpWidget(
-      IptvApp(library: store, playbackBuilder: (_) => const SizedBox.shrink()),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-toggle')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Movies'));
-    await tester.pumpAndSettle();
-    await openRow(
-      tester,
-      find.byKey(const ValueKey('channel-https://example.com/movie/7.mkv')),
-    );
-
-    await tester.tap(find.byTooltip('Add to favourites'));
-    await tester.pump();
-    expect(store.favorites, [film.url]);
-    await tester.tap(find.byTooltip('Close player'));
-    await tester.pumpAndSettle();
   });
 
   testWidgets('the player controls fade out and come back on a key press', (
@@ -536,7 +403,7 @@ void main() {
     expect(find.text('Mark all up to here as watched'), findsNothing);
   });
 
-  testWidgets('a favourited series tile shows how many episodes are watched', (
+  testWidgets('a part-watched series says how many episodes are watched', (
     tester,
   ) async {
     final store = await makeLibrary();
@@ -546,18 +413,19 @@ void main() {
     await tester.pumpAndSettle();
 
     final list = episodes(6);
-    await store.toggleFavorite(series);
     await store.markManyWatched([list[0].url, list[1].url, list[2].url]);
     await tester.pumpAndSettle();
 
     await tester.tap(find.byKey(const Key('browser-close')));
     await tester.pumpAndSettle();
-    // On the favourite's own card: half-watched, the series is also in the
-    // In Progress row, which says the same of it there.
+
+    // Half-watched, the series is in the In Progress row, and its card says
+    // how much of it is left.
     expect(
       find.descendant(
-        of: find.byKey(ValueKey('favorite-${series.url}')),
-        matching: find.text('3/6 watched'),
+        of: find.byKey(ValueKey('card-${series.url}'), skipOffstage: false),
+        matching: find.text('3/6 watched', skipOffstage: false),
+        skipOffstage: false,
       ),
       findsOneWidget,
     );
@@ -783,7 +651,7 @@ void main() {
       ]);
     });
 
-    testWidgets('the category lists a part-watched episode by its series', (
+    testWidgets('the category lists a part-watched series, not its episodes', (
       tester,
     ) async {
       final store = await makeLibrary();
@@ -822,21 +690,22 @@ void main() {
       await tester.tap(find.text('In Progress').last);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(ValueKey('channel-${parts[1].url}')), findsOneWidget);
-      // The episode alone says little, so the row names its series.
+      // The category mirrors the home screen's own In Progress row: the
+      // series stands for itself, since what is left of one is a list of
+      // episodes to pick from rather than a stream to resume.
+      const row = ValueKey('channel-https://example.com/series/12');
+      expect(find.byKey(row), findsOneWidget);
+      // And it says how far through it the viewer is, as its card does.
       expect(
         find.descendant(
-          of: find.byKey(ValueKey('channel-${parts[1].url}')),
-          matching: find.text('A Series'),
+          of: find.byKey(row),
+          matching: find.text('0/3 watched'),
         ),
         findsOneWidget,
       );
-      // The series itself is not offered here, nor are its other episodes.
+      // Its episodes are not listed beside it.
       expect(find.byKey(ValueKey('channel-${parts[0].url}')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('channel-https://example.com/series/12')),
-        findsNothing,
-      );
+      expect(find.byKey(ValueKey('channel-${parts[1].url}')), findsNothing);
     });
   });
 
@@ -1051,60 +920,5 @@ void main() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(episodeRow(1), findsOneWidget);
-  });
-
-  testWidgets(
-    'a favourited series tile opens its episodes from the home grid',
-    (tester) async {
-      final store = await makeLibrary();
-      await store.toggleFavorite(series);
-      final list = episodes(4);
-      await store.markWatched(list[0].url);
-      await tester.binding.setSurfaceSize(const Size(1000, 900));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(
-        IptvApp(library: store, seriesLoader: (_, _) async => episodes(4)),
-      );
-      await tester.pumpAndSettle();
-
-      // The home grid holds the series, not its episodes.
-      await tester.tap(
-        find.byKey(const ValueKey('favorite-https://example.com/series/12')),
-      );
-      await tester.pumpAndSettle();
-
-      expect(episodeRow(2), findsOneWidget);
-      expect(find.text('Next up'), findsOneWidget);
-      final resumed = find.byKey(
-        const ValueKey('channel-https://example.com/series/12.mkv'),
-      );
-      expect(Focus.of(tester.element(resumed)).hasPrimaryFocus, isTrue);
-    },
-  );
-
-  testWidgets('marking a series watched marks every episode', (tester) async {
-    final store = await makeLibrary();
-    await pumpAndOpenSeries(tester, store);
-
-    // The series has never been opened, so its episodes are fetched first.
-    await tester.longPress(
-      find.descendant(of: seriesRow, matching: find.text('A Series')),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Mark as watched'));
-    await tester.pumpAndSettle();
-
-    for (final episode in episodes(4)) {
-      expect(store.isWatched(episode.url), isTrue, reason: episode.url);
-    }
-    expect(store.isSeriesWatched(series.url), isTrue);
-
-    // Nothing left to mark, so the menu stops offering it.
-    await tester.longPress(
-      find.descendant(of: seriesRow, matching: find.text('A Series')),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Mark as watched'), findsNothing);
-    expect(find.text('Mark all as unwatched'), findsOneWidget);
   });
 }

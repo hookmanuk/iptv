@@ -58,7 +58,9 @@ void main() {
 
   /// The series' own row, rather than any text that matches its name: the
   /// pane beside the browser shows the highlighted item's name as well.
-  final seriesRow = find.byKey(const ValueKey('channel-${'https://example.com/series/12'}'));
+  final seriesRow = find.byKey(
+    const ValueKey('channel-${'https://example.com/series/12'}'),
+  );
 
   Future<void> openBrowser(WidgetTester tester) async {
     await tester.tap(find.byKey(const Key('browser-toggle')));
@@ -277,7 +279,6 @@ void main() {
     tester,
   ) async {
     final store = await libraryWith();
-    await store.toggleFavorite(catalogue[1]);
     await store.toggleFavorite(catalogue[0]);
     await tester.binding.setSurfaceSize(const Size(1200, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -290,13 +291,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Leave the second favourite as the one last used, to show that crossing
-    // back from the list lands on the first rather than on that.
     final favorites = [
-      find.byKey(const ValueKey('favorite-https://example.com/movie/7.mkv')),
       find.byKey(const ValueKey('favorite-https://example.com/live/1.ts')),
     ];
-    Focus.of(tester.element(favorites[1])).requestFocus();
+    Focus.of(tester.element(favorites.first)).requestFocus();
     await tester.pumpAndSettle();
     await openBrowser(tester);
 
@@ -304,6 +302,15 @@ void main() {
     expect(find.text('FAVOURITES'), findsOneWidget);
 
     await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    // Browse All opens the catalogue on its category rather than on a row, so
+    // the pane has nothing to follow until the viewer reaches the list.
+    expect(find.text('MOVIE INFO'), findsNothing);
+    Focus.of(
+      tester.element(
+        find.byKey(const ValueKey('channel-https://example.com/movie/7.mkv')),
+      ),
+    ).requestFocus();
     // The pane waits for the viewer to stay on a row rather than following
     // every press as they move through the list.
     await tester.pump(const Duration(milliseconds: 400));
@@ -321,9 +328,7 @@ void main() {
     expect(Focus.of(tester.element(favorites.first)).hasPrimaryFocus, isTrue);
   });
 
-  testWidgets('the home filter narrows the rows to one kind', (
-    tester,
-  ) async {
+  testWidgets('the home filter narrows the rows to one kind', (tester) async {
     final store = await libraryWith();
     for (final channel in catalogue) {
       await store.toggleFavorite(channel);
@@ -331,49 +336,41 @@ void main() {
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
-    debugPrint('fav=${find.text('FAVOURITES').evaluate().length} '
-        'browse=${find.text('Browse All').evaluate().length} '
-        'settings=${find.byKey(const Key('settings-button')).evaluate().length} '
-        'kindswitch=${find.byKey(const Key('kind-switch')).evaluate().length}');
+    // Only the live channel took the star; a film and a series cannot carry
+    // one, so the favourites row holds that alone.
     expect(find.byKey(const Key('home-filter')), findsOneWidget);
     expect(find.text('World News'), findsOneWidget);
-    expect(find.text('A Series'), findsOneWidget);
+    expect(find.text('A Series'), findsNothing);
 
     await tester.tap(find.text('Live'));
     await tester.pumpAndSettle();
     expect(find.text('World News'), findsOneWidget);
-    expect(find.text('A Series'), findsNothing);
-    expect(find.text('A Film'), findsNothing);
 
+    // Films and series have their own rows, and no favourite belongs in one.
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
-    expect(find.text('A Series'), findsOneWidget);
     expect(find.text('World News'), findsNothing);
+    expect(find.text('FAVOURITES', skipOffstage: false), findsNothing);
 
     await tester.tap(find.text('All'));
     await tester.pumpAndSettle();
     expect(find.text('World News'), findsOneWidget);
-    expect(find.text('A Film'), findsOneWidget);
   });
 
   testWidgets('a fully watched series is hidden once that is turned on', (
     tester,
   ) async {
     final store = await libraryWith();
-    await store.toggleFavorite(catalogue[2]);
     await store.rememberSeriesEpisodes(catalogue[2].url, episodes);
     await store.markManyWatched([for (final e in episodes) e.url]);
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
+    await openBrowser(tester);
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
     expect(find.text('A Series'), findsOneWidget);
 
     await store.setHideWatchedSeries(true);
-    await tester.pumpAndSettle();
-    expect(find.text('A Series'), findsNothing);
-
-    // The catalogue behind the browser drops it as well.
-    await openBrowser(tester);
-    await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     expect(find.text('A Series'), findsNothing);
   });
@@ -508,7 +505,7 @@ void main() {
     tester,
   ) async {
     final store = await libraryWith();
-    await store.toggleFavorite(catalogue[1]);
+    await store.toggleFavorite(catalogue[0]);
     const refreshed = [
       Channel(name: 'World News', url: 'https://example.com/live/1.ts'),
       Channel(
@@ -546,7 +543,7 @@ void main() {
     expect(calls, 1);
     expect(store.countOfKind(MediaKind.movie), 2);
     // The star survives, and so does the login the refresh was made with.
-    expect(store.isFavorite('https://example.com/movie/7.mkv'), isTrue);
+    expect(store.isFavorite('https://example.com/live/1.ts'), isTrue);
     expect(store.account?.username, 'user');
     // The score the catalogue now carries reaches the row.
     await openBrowser(tester);
@@ -633,25 +630,6 @@ void main() {
     await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(find.text('1. Pilot'), findsOneWidget);
-  });
-
-  testWidgets('a movie can be favourited and opens from the home grid', (
-    tester,
-  ) async {
-    final store = await libraryWith();
-    await tester.pumpWidget(IptvApp(library: store));
-    await openBrowser(tester);
-    await tester.tap(find.text('Movies'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Add favourite'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-close')));
-    await tester.pumpAndSettle();
-
-    expect(
-      find.byKey(const ValueKey('favorite-https://example.com/movie/7.mkv')),
-      findsOneWidget,
-    );
   });
 
   test('kinds and the stored login survive a restart', () async {

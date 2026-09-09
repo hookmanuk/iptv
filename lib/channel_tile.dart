@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'artwork.dart';
 import 'channel.dart';
 
 /// How strongly a row was recommended, drawn as a bar: longer the nearer TMDB
@@ -36,12 +38,11 @@ class ChannelTile extends StatefulWidget {
     super.key,
     required this.channel,
     required this.selected,
-    required this.favorite,
     required this.onPlay,
-    required this.onToggleFavorite,
+    this.favorite = false,
+    this.onToggleFavorite,
     this.autofocus = false,
     this.focusNode,
-    this.favoriteTooltip,
     this.onMenu,
     this.onHighlighted,
     this.onHover,
@@ -56,18 +57,17 @@ class ChannelTile extends StatefulWidget {
 
   final Channel channel;
   final bool selected;
-  final bool favorite;
   final VoidCallback onPlay;
-  final VoidCallback onToggleFavorite;
+
+  /// The star, for a channel that can carry one. Films, series and episodes
+  /// cannot, and their rows show none.
+  final bool favorite;
+  final VoidCallback? onToggleFavorite;
   final bool autofocus;
 
   /// Supplied for the first row so the browser can be given focus when it is
   /// shown, without waiting for an autofocus that only fires once.
   final FocusNode? focusNode;
-
-  /// Overrides the star's wording, so an episode can say that the star acts on
-  /// the whole series.
-  final String? favoriteTooltip;
 
   /// Opens the row's menu: the remote's menu button, a long press, or a
   /// right-click.
@@ -171,16 +171,17 @@ class _ChannelTileState extends State<ChannelTile> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final rating = widget.channel.rating;
-    final star = IconButton(
-      tooltip:
-          widget.favoriteTooltip ??
-          (widget.favorite ? 'Remove favourite' : 'Add favourite'),
-      onPressed: widget.onToggleFavorite,
-      icon: Icon(
-        widget.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
-        color: widget.favorite ? colors.primary : Colors.white38,
-      ),
-    );
+    final toggle = widget.onToggleFavorite;
+    final star = toggle == null
+        ? null
+        : IconButton(
+            tooltip: widget.favorite ? 'Remove favourite' : 'Add favourite',
+            onPressed: toggle,
+            icon: Icon(
+              widget.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
+              color: widget.favorite ? colors.primary : Colors.white38,
+            ),
+          );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       child: AnimatedContainer(
@@ -247,7 +248,7 @@ class _ChannelTileState extends State<ChannelTile> {
                             height: 48,
                             child: widget.channel.logo == null
                                 ? const _ChannelIcon()
-                                : Image.network(
+                                : Artwork(
                                     widget.channel.logo!,
                                     fit: BoxFit.contain,
                                     errorBuilder: (_, _, _) =>
@@ -351,7 +352,7 @@ class _ChannelTileState extends State<ChannelTile> {
                         // Touch users retain a direct favourite shortcut, but a
                         // remote gets one predictable stop per row and opens
                         // these actions with long press/menu.
-                        ExcludeFocus(child: star),
+                        if (star != null) ExcludeFocus(child: star),
                       ],
                     ),
                   ),

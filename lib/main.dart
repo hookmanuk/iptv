@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'artwork.dart';
 import 'channel.dart';
 import 'channel_tile.dart';
 import 'favorite_tile.dart';
@@ -276,8 +277,20 @@ class _HomeScreenState extends State<HomeScreen> {
   /// them is drawn to their height, and nothing in the heading can measure
   /// that for it — the line the two buttons share is a Wrap, which has no
   /// intrinsic height to ask for.
+  ///
+  /// Both lines are drawn to these heights rather than left to their contents:
+  /// a button's own height comes from the platform's visual density and its
+  /// tap target, which differ between a desktop and a television and would
+  /// leave the mark standing taller or shorter than the controls beside it.
   static const _headerIconLine = 48.0;
-  static const _headerFilterLine = 46.0;
+
+  /// The height of Browse All and of the kind filter, which share a line and
+  /// so have to agree on it, and the gaps that line keeps above and below
+  /// itself. The mark is drawn to the foot of the buttons rather than to the
+  /// foot of the line, so the gap under them is not part of its height.
+  static const _headerButtonHeight = 36.0;
+  static const _headerFilterTop = 4.0;
+  static const _headerFilterBottom = 2.0;
 
   /// The home screen's own controls sit in its heading rather than in a title
   /// bar, so they scroll away with it. They drop the app's usual 52 px minimum
@@ -335,6 +348,11 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The episode a series should resume from, focused when its list opens.
   final _resumeFocus = FocusNode(debugLabel: 'resume episode');
 
+  /// The catalogue's category dropdown. Browse All hands the focus straight
+  /// to it: opening the catalogue is asking which part of it to look at, and
+  /// this is where that is answered.
+  final _categoryFocus = FocusNode(debugLabel: 'category');
+
   /// Episode rows are a fixed height so the list can be scrolled straight to
   /// the resume episode, even when it has not been built yet.
   static const _episodeExtent = 96.0;
@@ -376,6 +394,25 @@ class _HomeScreenState extends State<HomeScreen> {
   double? _homeReturnOffset;
   String? _restoreHomeUrl;
   int? _restoreHomeRow;
+
+  /// How far along the row the card sat, so that coming back lands on the
+  /// card rather than at the head of the row it was in. The rows are lazy
+  /// lists: without this the card would not even be built to land on.
+  double? _homeReturnRowOffset;
+  String? _restoreHomeRowKey;
+
+  /// Each row's own state, kept out here so that it survives the rows being
+  /// torn down for the details of one of their cards, and keyed by heading
+  /// rather than by position: the filter and the lists loading change which
+  /// rows there are, but a row keeps its name.
+  final _rowScrolls = <String, ScrollController>{};
+  final _rowBounces = <String, RowBounce>{};
+
+  ScrollController _rowScroll(String key) =>
+      _rowScrolls.putIfAbsent(key, ScrollController.new);
+
+  RowBounce _rowBounce(String key) =>
+      _rowBounces.putIfAbsent(key, RowBounce.new);
 
   /// The item whose details fill the pane beside the browser. Moving through a
   /// list is a stream of highlights, so it settles rather than following each
@@ -489,10 +526,13 @@ class _HomeScreenState extends State<HomeScreen> {
     _browserOpen =
         widget.library.browserOnStart && widget.library.channels.isNotEmpty;
     if (_browserOpen) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      _afterFrame(() {
         if (mounted) _focusBrowser();
       });
     }
+    // Last run's artwork is still on disk; anything long unused is dropped
+    // now rather than while the viewer is waiting on a picture.
+    unawaited(ArtworkCache.prune());
     unawaited(_loadHandheld());
     unawaited(_loadDisplayRates());
     unawaited(_applyAppRefreshRate());
@@ -505,9 +545,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // asked for as the app comes up rather than when one is chosen.
     _primeHomeRows();
     if (widget.library.loadError != null) {
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => _message(widget.library.loadError!),
-      );
+      _afterFrame(() => _message(widget.library.loadError!));
     }
   }
 
@@ -524,8 +562,15 @@ class _HomeScreenState extends State<HomeScreen> {
     _firstRowFocus.dispose();
     _firstFavoriteFocus.dispose();
     _resumeFocus.dispose();
+    _categoryFocus.dispose();
     _episodeScroll.dispose();
     _homeScroll.dispose();
+    for (final controller in _rowScrolls.values) {
+      controller.dispose();
+    }
+    for (final bounce in _rowBounces.values) {
+      bounce.dispose();
+    }
     _homeReturnFocus.dispose();
     _browserScroll.dispose();
     _seriesBackFocus.dispose();
@@ -563,7 +608,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     // The first check waits for the first frame: a refresh replaces the
     // library, which must not happen while the tree is still being built.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (mounted) checkNow();
     });
     _refreshTimer = Timer.periodic(_refreshCheckEvery, (_) {
@@ -622,7 +667,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (ancestors.contains(_homeRegion)) {
       _homeLastFocus = node;
     } else if (ancestors.contains(_browserRegion)) {
-      _browserLastFocus = node;
+      // The category is where Browse All puts the viewer, not somewhere they
+      // worked their way to, so it is not what crossing back into the
+      // catalogue from the rows should land on: that is a move through the
+      // list, and belongs on the list.
+      if (node != _categoryFocus) _browserLastFocus = node;
     }
   }
 
@@ -684,7 +733,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _firstFocusable(region)?.requestFocus();
   }
 
-  void _setBrowserOpen(bool open) {
+  /// [toCategory] opens it on the category dropdown, which is what Browse All
+  /// does: asking for the catalogue is asking which part of it to look at,
+  /// and the dropdown is where that is answered. Left off where the catalogue
+  /// is reached from the rows beside it, which is a move through the list
+  /// rather than a fresh start on it.
+  void _setBrowserOpen(bool open, {bool toCategory = false}) {
     setState(() {
       _browserOpen = open;
       if (open) {
@@ -699,10 +753,14 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     });
     // The newly shown region has to build before it can take focus.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (!mounted) return;
       if (open) {
-        _focusBrowser();
+        if (toCategory && _categoryFocus.context?.mounted == true) {
+          _categoryFocus.requestFocus();
+        } else {
+          _focusBrowser();
+        }
       } else {
         // The heading is the first thing in the home region now, so a stale
         // last focus falls back to the first favourite rather than to a
@@ -771,7 +829,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _openRequested = null;
       });
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (mounted) {
         _focusRegion(_homeRegion, null, preferred: _firstFavoriteFocus);
       }
@@ -793,15 +851,29 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     setState(_markBrowserRestore);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (mounted) _focusBrowser();
     });
   }
 
+  /// Runs [action] once the next frame has been laid out, asking for that
+  /// frame rather than assuming one is coming.
+  ///
+  /// A post-frame callback on its own only runs when something else has
+  /// already marked the tree dirty. Where the work below is only a focus move
+  /// — nothing rebuilds, so nothing schedules a frame — the callback would sit
+  /// queued until the viewer's next press happened to draw one, which is what
+  /// used to make crossing between the rows and the catalogue take two or
+  /// three presses instead of one.
+  static void _afterFrame(VoidCallback action) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => action());
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   /// Puts a lazy list back where it was. Restoring the offset before focus is
   /// what builds the row that is about to be focused.
-  static void _jumpTo(ScrollController controller, double? offset) {
-    if (offset == null || !controller.hasClients) return;
+  static void _jumpTo(ScrollController? controller, double? offset) {
+    if (offset == null || controller == null || !controller.hasClients) return;
     controller.jumpTo(offset.clamp(0.0, controller.position.maxScrollExtent));
   }
 
@@ -829,16 +901,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _moving = null;
   }
 
-  /// Names the star's effect, which for an episode is on its whole series.
-  static String _favoriteLabel(Channel target, {required bool favorite}) {
-    final series = target.kind == MediaKind.series;
-    if (favorite) {
-      return series
-          ? 'Remove series from favourites'
-          : 'Remove from favourites';
-    }
-    return series ? 'Add series to favourites' : 'Add to favourites';
-  }
+  /// Names the star's effect. Only live channels carry one.
+  static String _favoriteLabel(Channel target, {required bool favorite}) =>
+      favorite ? 'Remove from favourites' : 'Add to favourites';
 
   /// The menu behind a tile's menu button, long press or right-click.
   ///
@@ -865,11 +930,14 @@ class _HomeScreenState extends State<HomeScreen> {
           Icons.swap_horiz_rounded,
           () => setState(() => _reordering = true),
         ),
-      (
-        _favoriteLabel(target, favorite: favorite),
-        favorite ? Icons.star_rounded : Icons.star_outline_rounded,
-        () => _persist(library.toggleFavorite(target)),
-      ),
+      // Only a live channel can be starred; what is worth coming back to in a
+      // film or a series is what has been watched of it.
+      if (Library.canFavorite(target))
+        (
+          _favoriteLabel(target, favorite: favorite),
+          favorite ? Icons.star_rounded : Icons.star_outline_rounded,
+          () => _persist(library.toggleFavorite(target)),
+        ),
       if (trackable && !watched)
         (
           'Mark as watched',
@@ -1160,10 +1228,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _closeSeries();
       _markBrowserRestore();
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (!mounted) return;
       _jumpTo(_browserScroll, offset);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      _afterFrame(() {
         if (mounted) _focusBrowser();
       });
     });
@@ -1174,7 +1242,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// A live channel has nothing worth describing, so it plays. Anything else
   /// shows what it is first: a film with a button to play it, a series with
   /// its episodes beside the description.
-  void _openFromHome(Channel channel, {int? row}) {
+  void _openFromHome(Channel channel, {int? row, String? rowKey}) {
     if (channel.kind == MediaKind.live) {
       _open(channel);
       return;
@@ -1182,6 +1250,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _restoreHomeUrl = null;
     _restoreHomeRow = null;
     _homeReturnOffset = _homeScroll.hasClients ? _homeScroll.offset : null;
+    // Both directions are remembered: how far down the rows the viewer was,
+    // and how far along the one they opened this from.
+    final rowScroll = rowKey == null ? null : _rowScrolls[rowKey];
+    _homeReturnRowOffset = (rowScroll?.hasClients ?? false)
+        ? rowScroll!.offset
+        : null;
     setState(() {
       _detail = channel;
       // The details take the screen, so the catalogue stands down; it is one
@@ -1192,6 +1266,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _endReorder();
       _restoreHomeUrl = channel.url;
       _restoreHomeRow = row;
+      _restoreHomeRowKey = rowKey;
     });
     if (channel.kind == MediaKind.series) {
       unawaited(_openSeries(channel, inBrowser: false));
@@ -1201,15 +1276,20 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Leaves the details for the rows, on the card they were opened from.
   void _closeDetail() {
     final offset = _homeReturnOffset;
+    final rowKey = _restoreHomeRowKey;
+    final rowOffset = _homeReturnRowOffset;
     setState(() {
       _detail = null;
       _closeSeries();
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (!mounted) return;
       _jumpTo(_homeScroll, offset);
+      // The row is a lazy list too, so putting it back where it was is what
+      // builds the card the focus is about to be handed to.
+      if (rowKey != null) _jumpTo(_rowScrolls[rowKey], rowOffset);
       // The card builds during the scroll, so focus waits one more frame.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      _afterFrame(() {
         if (!mounted) return;
         _focusRegion(
           _homeRegion,
@@ -1270,7 +1350,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _controlsTimer = null;
     if (!_controlsVisible) setState(() => _controlsVisible = true);
     if (takeFocus) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      _afterFrame(() {
         if (!mounted || !_controlsVisible) return;
         // Before the bar has built there is no button to land on, and focus
         // has to go somewhere: the player itself answers the remote's keys,
@@ -1353,7 +1433,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // Watching something can be the first source a recommendation row has.
     _primeHomeRows();
     // Hand focus back to whichever view is behind the player.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (!mounted) return;
       if (!_browserOpen) {
         _focusRegion(
@@ -1366,7 +1446,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _jumpTo(_browserScroll, browserOffset);
       _jumpTo(_episodeScroll, episodeOffset);
       // The rows build during the scroll, so focus waits one more frame.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      _afterFrame(() {
         if (mounted) _focusBrowser();
       });
     });
@@ -1434,7 +1514,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The list is lazy, so the row has to be scrolled into range before it
   /// exists to take focus. A fixed row height makes that offset exact.
   void _revealResumeEpisode(Channel series, int index) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    _afterFrame(() {
       if (!mounted || _series?.url != series.url) return;
       if (_episodeScroll.hasClients) {
         _episodeScroll.jumpTo(
@@ -1445,7 +1525,7 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
       // The row builds during the scroll, so focus waits one more frame.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      _afterFrame(() {
         if (mounted && _series?.url == series.url) _resumeFocus.requestFocus();
       });
     });
@@ -1898,25 +1978,6 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   );
 
-  /// The favourites the grid is showing: the filter the viewer picked, less
-  /// any series they have finished while those are set to be hidden.
-  ///
-  /// Reorder mode sees the whole list. Order belongs to the list as a whole,
-  /// and moving a tile through a partial view of it would land it somewhere
-  /// the viewer could not see.
-  List<Channel> get _visibleFavorites {
-    final favorites = widget.library.favoriteChannels;
-    if (_reordering) return favorites;
-    return [
-      for (final channel in favorites)
-        if ((_homeFilter == null || channel.kind == _homeFilter) &&
-            !(widget.library.hideWatchedSeries &&
-                channel.kind == MediaKind.series &&
-                widget.library.isSeriesWatched(channel.url)))
-          channel,
-    ];
-  }
-
   /// The home screen: rows of cards, in the order they are most likely to be
   /// wanted.
   ///
@@ -1933,7 +1994,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// the grid ends up in, so opening the browser beside it shrinks the tiles
   /// instead of reflowing the grid the viewer was reading.
   Widget _favoritesGrid({required int columns}) {
-    final favorites = _visibleFavorites;
+    final favorites = widget.library.favoriteChannels;
     return LayoutBuilder(
       builder: (context, constraints) {
         // How much narrower each tile is than the full-width layout it was
@@ -2083,10 +2144,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// The kind filter sits in a heading rather than a form, so it drops the
   /// app's usual full-height buttons to keep the heading shallow.
+  ///
+  /// Its height is asked for outright: neither the tap target a button pads
+  /// itself out to nor the platform's own visual density has a say, so the
+  /// switch is the same height on a television as it is on a desktop, and
+  /// Browse All beside it can be drawn to match.
   static final _filterButton = SegmentedButton.styleFrom(
-    minimumSize: const Size(0, 34),
+    minimumSize: const Size(0, _headerButtonHeight),
     padding: const EdgeInsets.symmetric(horizontal: 12),
-    visualDensity: VisualDensity.compact,
+    visualDensity: VisualDensity.standard,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
   );
 
@@ -2096,13 +2163,13 @@ class _HomeScreenState extends State<HomeScreen> {
   static ButtonStyle _outlineButton(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return OutlinedButton.styleFrom(
-      // The height a segmented button paints at. Compact visual density —
-      // which that one applies to the segments inside its own full-height
-      // shape — would take eight pixels off this one's outline instead.
-      minimumSize: const Size(0, 40),
-      // The line the two of them share is as tall as they paint, so this one
-      // does not ask for the eight pixels of tap target a button normally
-      // carries around itself and sit four pixels lower for them.
+      // Pinned exactly as the switch beside it is, and for the same reason:
+      // left to itself this one is as tall as the platform's tap target,
+      // which is four pixels taller than the switch on a television and four
+      // shorter on a desktop.
+      minimumSize: const Size(0, _headerButtonHeight),
+      maximumSize: const Size(double.infinity, _headerButtonHeight),
+      visualDensity: VisualDensity.standard,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       padding: const EdgeInsets.symmetric(horizontal: 12),
       textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
@@ -2140,7 +2207,7 @@ class _HomeScreenState extends State<HomeScreen> {
           TextButton.icon(
             key: const Key('browse-all-empty'),
             autofocus: autofocus,
-            onPressed: () => _setBrowserOpen(true),
+            onPressed: () => _setBrowserOpen(true, toCategory: true),
             icon: const Icon(Icons.subject_rounded),
             label: const Text('Show All Media'),
           ),
@@ -2177,7 +2244,13 @@ class _HomeScreenState extends State<HomeScreen> {
               row,
               card: card,
               rowIndex: index,
-              autofocusFirst: index == firstFilled && !_browserOpen,
+              // Nothing asks for the focus while a card is being returned
+              // to: the first card taking it would scroll its row back to
+              // the head, which is the very thing the return undoes.
+              autofocusFirst:
+                  index == firstFilled &&
+                  !_browserOpen &&
+                  _restoreHomeUrl == null,
               nothingToOpen: firstFilled < 0 && !_browserOpen,
             ),
           ),
@@ -2210,6 +2283,10 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
         child: Row(
+          // Both start on the heading's first line, so the mark's foot lands
+          // on the foot of the buttons rather than half of the gap under
+          // them being shared out above it.
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // The app's own mark, which already reads as IPTV, so nothing is
             // spelled out beside it. It is drawn as tall as the lines of
@@ -2218,7 +2295,12 @@ class _HomeScreenState extends State<HomeScreen> {
             SizedBox.square(
               dimension:
                   _headerIconLine +
-                  (filter || browseAll ? _headerFilterLine : 0),
+                  // The foot of the mark lands on the foot of the buttons,
+                  // so the gap the filter line keeps under itself is not
+                  // part of what the mark is drawn to.
+                  (filter || browseAll
+                      ? _headerFilterTop + _headerButtonHeight
+                      : 0),
               child: Image.asset(
                 'assets/icon/iptv.png',
                 fit: BoxFit.contain,
@@ -2236,92 +2318,101 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Row(
-                    children: [
-                      const Spacer(),
-                      // Only a provider login can be re-read; an imported M3U
-                      // file has nothing to ask again.
-                      if (library.account != null)
+                  // Drawn to the height the mark beside it is drawn to, so
+                  // the two lines and the mark end on the same line whatever
+                  // the platform pads its icon buttons out to.
+                  SizedBox(
+                    height: _headerIconLine,
+                    child: Row(
+                      children: [
+                        const Spacer(),
+                        // Only a provider login can be re-read; an imported M3U
+                        // file has nothing to ask again.
+                        if (library.account != null)
+                          IconButton(
+                            key: const Key('refresh-catalogue'),
+                            tooltip: _refreshing
+                                ? 'Refreshing catalogue'
+                                : 'Refresh catalogue',
+                            onPressed: _refreshing
+                                ? null
+                                : () => unawaited(_refreshCatalogue()),
+                            style: _headerButton,
+                            iconSize: 22,
+                            icon: _refreshing
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.refresh_rounded),
+                          ),
                         IconButton(
-                          key: const Key('refresh-catalogue'),
-                          tooltip: _refreshing
-                              ? 'Refreshing catalogue'
-                              : 'Refresh catalogue',
-                          onPressed: _refreshing
-                              ? null
-                              : () => unawaited(_refreshCatalogue()),
+                          key: const Key('settings-button'),
+                          tooltip: 'Settings',
+                          onPressed: () => showDialog<void>(
+                            context: context,
+                            builder: (_) => SettingsScreen(
+                              library: library,
+                              downloader: widget.updateDownloader,
+                              installer: widget.updateInstaller,
+                              checker: widget.releaseChecker,
+                            ),
+                          ),
                           style: _headerButton,
                           iconSize: 22,
-                          icon: _refreshing
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.refresh_rounded),
+                          icon: const Icon(Icons.settings_outlined),
                         ),
-                      IconButton(
-                        key: const Key('settings-button'),
-                        tooltip: 'Settings',
-                        onPressed: () => showDialog<void>(
-                          context: context,
-                          builder: (_) => SettingsScreen(
-                            library: library,
-                            downloader: widget.updateDownloader,
-                            installer: widget.updateInstaller,
-                            checker: widget.releaseChecker,
+                        PopupMenuButton<String>(
+                          key: const Key('add-channels-menu'),
+                          enabled: !_busy,
+                          tooltip: 'Add channels',
+                          iconSize: 22,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 36,
                           ),
+                          icon: const Icon(Icons.add_circle_outline),
+                          onSelected: (value) {
+                            if (value == 'xtream') {
+                              _importXtream();
+                            } else if (value == 'stream') {
+                              _openStream();
+                            } else {
+                              _import(fromFile: value == 'file');
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'xtream',
+                              child: Text('Xtream Codes login'),
+                            ),
+                            PopupMenuItem(
+                              value: 'url',
+                              child: Text('Import playlist URL'),
+                            ),
+                            PopupMenuItem(
+                              value: 'file',
+                              child: Text('Import M3U file'),
+                            ),
+                            PopupMenuItem(
+                              value: 'stream',
+                              child: Text('Open stream'),
+                            ),
+                          ],
                         ),
-                        style: _headerButton,
-                        iconSize: 22,
-                        icon: const Icon(Icons.settings_outlined),
-                      ),
-                      PopupMenuButton<String>(
-                        key: const Key('add-channels-menu'),
-                        enabled: !_busy,
-                        tooltip: 'Add channels',
-                        iconSize: 22,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 40,
-                          minHeight: 36,
-                        ),
-                        icon: const Icon(Icons.add_circle_outline),
-                        onSelected: (value) {
-                          if (value == 'xtream') {
-                            _importXtream();
-                          } else if (value == 'stream') {
-                            _openStream();
-                          } else {
-                            _import(fromFile: value == 'file');
-                          }
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(
-                            value: 'xtream',
-                            child: Text('Xtream Codes login'),
-                          ),
-                          PopupMenuItem(
-                            value: 'url',
-                            child: Text('Import playlist URL'),
-                          ),
-                          PopupMenuItem(
-                            value: 'file',
-                            child: Text('Import M3U file'),
-                          ),
-                          PopupMenuItem(
-                            value: 'stream',
-                            child: Text('Open stream'),
-                          ),
-                        ],
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                   if (filter || browseAll)
                     Padding(
-                      padding: const EdgeInsets.only(top: 4, bottom: 2),
+                      padding: const EdgeInsets.only(
+                        top: _headerFilterTop,
+                        bottom: _headerFilterBottom,
+                      ),
                       // Opposite ends of the same line where the window is
                       // wide enough for both, and one under the other on a
                       // phone that cannot fit them side by side.
@@ -2336,41 +2427,48 @@ class _HomeScreenState extends State<HomeScreen> {
                             // an icon, from the end of the line the filter
                             // sits at the other end of.
                             if (browseAll)
-                              OutlinedButton(
-                                key: const Key('browser-toggle'),
-                                style: _outlineButton(context),
-                                onPressed: () => _setBrowserOpen(true),
-                                child: const Text('Browse All'),
+                              SizedBox(
+                                height: _headerButtonHeight,
+                                child: OutlinedButton(
+                                  key: const Key('browser-toggle'),
+                                  style: _outlineButton(context),
+                                  onPressed: () =>
+                                      _setBrowserOpen(true, toCategory: true),
+                                  child: const Text('Browse All'),
+                                ),
                               ),
                             if (filter)
-                              SegmentedButton<MediaKind?>(
-                                key: const Key('home-filter'),
-                                showSelectedIcon: false,
-                                style: _filterButton,
-                                segments: [
-                                  const ButtonSegment(
-                                    value: null,
-                                    label: Text('All'),
+                              SizedBox(
+                                height: _headerButtonHeight,
+                                child: SegmentedButton<MediaKind?>(
+                                  key: const Key('home-filter'),
+                                  showSelectedIcon: false,
+                                  style: _filterButton,
+                                  segments: [
+                                    const ButtonSegment(
+                                      value: null,
+                                      label: Text('All'),
+                                    ),
+                                    if (kinds.contains(MediaKind.live))
+                                      const ButtonSegment(
+                                        value: MediaKind.live,
+                                        label: Text('Live'),
+                                      ),
+                                    if (kinds.contains(MediaKind.movie))
+                                      const ButtonSegment(
+                                        value: MediaKind.movie,
+                                        label: Text('Movies'),
+                                      ),
+                                    if (kinds.contains(MediaKind.series))
+                                      const ButtonSegment(
+                                        value: MediaKind.series,
+                                        label: Text(kindLabelTv),
+                                      ),
+                                  ],
+                                  selected: {_homeFilter},
+                                  onSelectionChanged: (selection) => setState(
+                                    () => _homeFilter = selection.first,
                                   ),
-                                  if (kinds.contains(MediaKind.live))
-                                    const ButtonSegment(
-                                      value: MediaKind.live,
-                                      label: Text('Live'),
-                                    ),
-                                  if (kinds.contains(MediaKind.movie))
-                                    const ButtonSegment(
-                                      value: MediaKind.movie,
-                                      label: Text('Movies'),
-                                    ),
-                                  if (kinds.contains(MediaKind.series))
-                                    const ButtonSegment(
-                                      value: MediaKind.series,
-                                      label: Text(kindLabelTv),
-                                    ),
-                                ],
-                                selected: {_homeFilter},
-                                onSelectionChanged: (selection) => setState(
-                                  () => _homeFilter = selection.first,
                                 ),
                               ),
                           ],
@@ -2394,10 +2492,14 @@ class _HomeScreenState extends State<HomeScreen> {
     required bool nothingToOpen,
   }) => MediaRow(
     title: row.title,
-    height: card.height,
+    controller: _rowScroll(row.title),
+    bounce: _rowBounce(row.title),
     loading: row.loading,
     message: row.message,
     onRetry: row.onRetry,
+    // A live channel's badge is square, so the favourites row is as short as
+    // that leaves it rather than as tall as a poster.
+    height: row.favorites ? MediaCard.squareHeight * card.scale : card.height,
     itemCount: row.items.length,
     itemBuilder: (context, index) => SizedBox(
       width: card.width,
@@ -2406,6 +2508,7 @@ class _HomeScreenState extends State<HomeScreen> {
               row.items,
               index,
               rowIndex: rowIndex,
+              rowKey: row.title,
               scale: card.scale,
               autofocus: autofocusFirst,
             )
@@ -2435,35 +2538,29 @@ class _HomeScreenState extends State<HomeScreen> {
     List<Channel> favorites,
     int index, {
     required int rowIndex,
+    required String rowKey,
     required double scale,
     required bool autofocus,
   }) {
-    final library = widget.library;
     final channel = favorites[index];
-    final watched = channel.kind == MediaKind.series
-        ? library.seriesWatchCount(channel.url)
-        : null;
     return MediaCard(
       key: ValueKey(channel.url),
       keyPrefix: 'favorite',
       channel: channel,
       scale: scale,
-      favorite: true,
-      subtitle: switch (watched) {
-        (final seen, final total) => '$seen/$total watched',
-        null => null,
-      },
-      favoriteTooltip: 'Remove favourite',
-      watched: library.isWatched(channel.url),
-      progress: library.progressFor(channel.url)?.fraction ?? 0,
+      // Every card in this row is a favourite, so a star on one would only
+      // say what the heading above it says. The menu still takes it off.
+      icons: false,
       autofocus: autofocus && index == 0,
       focusNode: index == 0
           ? _firstFavoriteFocus
           : _returnHomeFocus(channel, rowIndex),
       onLeftEdge: index == 0 ? _revealBrowser : null,
+      onRightEdge: index == favorites.length - 1
+          ? _rowBounce(rowKey).bounce
+          : null,
       onMoveBy: (delta) => _moveFavorite(index, index + delta),
-      onPlay: () => _openFromHome(channel, row: rowIndex),
-      onToggleFavorite: () => _persist(library.toggleFavorite(channel)),
+      onPlay: () => _openFromHome(channel, row: rowIndex, rowKey: rowKey),
       onMenu: () => _showItemMenu(channel, canReorder: true),
     );
   }
@@ -2482,14 +2579,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final series = channel.isEpisode
         ? library.seriesForEpisode(channel.url)
         : null;
-    final favoriteTarget = series ?? channel;
-    final favorite = library.isFavorite(favoriteTarget.url);
     final scope = row.scope;
     return MediaCard(
       key: ValueKey(channel.url),
       channel: channel,
       scale: scale,
-      favorite: favorite,
       // An episode on its own says little: the series it came out of is what
       // tells one "Episode 3" from another. A series says how far through it
       // the viewer is, as it does in the favourites row. Why a title was
@@ -2500,16 +2594,15 @@ class _HomeScreenState extends State<HomeScreen> {
             (final seen, final total) => '$seen/$total watched',
             null => null,
           },
-      favoriteTooltip: favoriteTarget.kind == MediaKind.series
-          ? _favoriteLabel(favoriteTarget, favorite: favorite)
-          : null,
       watched: library.isWatched(channel.url),
       progress: library.progressFor(channel.url)?.fraction ?? 0,
       autofocus: autofocus && index == 0,
       focusNode: _returnHomeFocus(channel, rowIndex),
       onLeftEdge: index == 0 ? _revealBrowser : null,
-      onPlay: () => _openFromHome(channel, row: rowIndex),
-      onToggleFavorite: () => _persist(library.toggleFavorite(favoriteTarget)),
+      onRightEdge: index == row.items.length - 1
+          ? _rowBounce(row.title).bounce
+          : null,
+      onPlay: () => _openFromHome(channel, row: rowIndex, rowKey: row.title),
       onMenu: () => _showItemMenu(
         channel,
         favoriteTarget: series,
@@ -2533,19 +2626,16 @@ class _HomeScreenState extends State<HomeScreen> {
     final library = widget.library;
     final movies = _homeFilter == null || _homeFilter == MediaKind.movie;
     final series = _homeFilter == null || _homeFilter == MediaKind.series;
-    final favorites = _visibleFavorites;
+    final live = _homeFilter == null || _homeFilter == MediaKind.live;
     return [
-      _HomeRow(
-        title: 'FAVOURITES',
-        favorites: true,
-        items: favorites,
-        // Nothing starred at all invites starring something, which the row
-        // itself does; nothing left by the filter only means to look
-        // elsewhere.
-        message: favorites.isEmpty && library.favoriteChannels.isNotEmpty
-            ? 'No favourites of this kind.'
-            : null,
-      ),
+      // Every favourite is a live channel, so the filter either asks for
+      // those or asks for something no favourite can be, and the row goes.
+      if (live)
+        _HomeRow(
+          title: 'FAVOURITES',
+          favorites: true,
+          items: library.favoriteChannels,
+        ),
       if (movies || series) _inProgressRow(movies: movies, series: series),
       if (series) _trendingRow(MediaKind.series, 'TRENDING TV'),
       if (movies)
@@ -2867,9 +2957,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   String get _inProgressEmptyMessage => _kind == MediaKind.movie
       ? 'No films part-way through. Start one and it will wait for you here.'
-      : 'No episodes part-way through. Only series you have opened are '
-            'watched for, since those are the ones the app knows the '
-            'episodes of.';
+      : 'No series part-way through. Only series you have opened are watched '
+            'for, since those are the ones the app knows the episodes of.';
 
   String get _recommendationEmptyMessage {
     if (!_recommendations.configured) {
@@ -2897,7 +2986,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _detailView(Channel channel, {required bool sideBySide}) {
     final library = widget.library;
     final resume = library.resumePoint(channel.url);
-    final favorite = library.isFavorite(channel.url);
     final details = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2932,15 +3020,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     icon: const Icon(Icons.play_arrow_rounded),
                     label: Text(resume == null ? 'Play' : 'Resume'),
                   ),
-                const SizedBox(width: 12),
-                TextButton.icon(
-                  key: const Key('detail-favourite'),
-                  onPressed: () => _persist(library.toggleFavorite(channel)),
-                  icon: Icon(
-                    favorite ? Icons.star_rounded : Icons.star_outline_rounded,
-                  ),
-                  label: Text(_favoriteLabel(channel, favorite: favorite)),
-                ),
               ],
             ),
           ),
@@ -3077,11 +3156,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 channel: episode,
                 selected: _selected?.url == episode.url,
                 // The star on an episode acts on the series it belongs to.
-                favorite: widget.library.isFavorite(series.url),
-                favoriteTooltip: _favoriteLabel(
-                  series,
-                  favorite: widget.library.isFavorite(series.url),
-                ),
                 focusNode: _restoreEpisodeUrl == episode.url
                     ? _episodeReturnFocus
                     : resume
@@ -3106,8 +3180,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 badge: resume
                     ? (progress?.resumable ?? false ? 'Resume' : 'Next up')
                     : null,
-                onToggleFavorite: () =>
-                    _persist(widget.library.toggleFavorite(series)),
                 onMenu: () => _showItemMenu(episode, favoriteTarget: series),
                 onPlay: () => _open(episode),
               );
@@ -3135,7 +3207,13 @@ class _HomeScreenState extends State<HomeScreen> {
         : _recommendedView
         ? _recommendations.forScope(_scope, sort: _recommendationSort)
         : _inProgressView
-        ? library.inProgress(_kind)
+        // A series answers for itself, as it does in the home screen's own
+        // In Progress row: what is left of one is a list to pick from, so
+        // the series carries the whole of what has been watched of it rather
+        // than showing one episode out of the middle.
+        ? (_kind == MediaKind.series
+              ? library.inProgressSeries()
+              : library.inProgress(_kind))
         : kindChannels;
     final visible = filteredChannels
         .where(
@@ -3171,6 +3249,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: FocusRing(
                       child: DropdownButtonFormField<String>(
                         key: ValueKey(_group),
+                        focusNode: _categoryFocus,
                         initialValue:
                             groups.contains(_group) ||
                                 _trendingView ||
@@ -3378,17 +3457,29 @@ class _HomeScreenState extends State<HomeScreen> {
                   : null;
               // Favouriting an episode favourites the series it came out of,
               // as it does everywhere else the episode appears.
+              // In Progress lists series as themselves, so only the film
+              // catalogue's episodes still stand in for one.
               final series = _inProgressView
                   ? library.seriesForEpisode(channel.url)
                   : null;
               final favoriteTarget = series ?? channel;
+              final starrable = Library.canFavorite(favoriteTarget);
               return ChannelTile(
                 channel: channel,
                 subtitle: _recommendedView
                     ? _recommendations.subtitleFor(_scope, channel)
                     // An episode on its own says little: the series it came
-                    // out of is what tells one "Episode 3" from another.
-                    : series?.name,
+                    // out of is what tells one "Episode 3" from another. A
+                    // series says how far through it the viewer is, as its
+                    // card does on the home screen.
+                    : series?.name ??
+                          (_inProgressView
+                              ? switch (library.seriesWatchCount(channel.url)) {
+                                  (final seen, final total) =>
+                                    '$seen/$total watched',
+                                  null => null,
+                                }
+                              : null),
                 priority: score == null
                     ? null
                     : RecommendationPriority(
@@ -3398,18 +3489,13 @@ class _HomeScreenState extends State<HomeScreen> {
                             _recommendations.subtitleFor(_scope, channel) ?? '',
                       ),
                 selected: active,
-                favorite: library.isFavorite(favoriteTarget.url),
+                favorite: starrable && library.isFavorite(favoriteTarget.url),
                 autofocus: index == 0 && _restoreBrowserUrl == null,
-                favoriteTooltip: favoriteTarget.kind == MediaKind.series
-                    ? _favoriteLabel(
-                        favoriteTarget,
-                        favorite: library.isFavorite(favoriteTarget.url),
-                      )
-                    : null,
                 watched: library.isWatched(channel.url),
                 progress: library.progressFor(channel.url)?.fraction ?? 0,
-                onToggleFavorite: () =>
-                    _persist(library.toggleFavorite(favoriteTarget)),
+                onToggleFavorite: starrable
+                    ? () => _persist(library.toggleFavorite(favoriteTarget))
+                    : null,
                 onMenu: () => _showItemMenu(
                   channel,
                   favoriteTarget: series,
@@ -3951,25 +4037,28 @@ class _HomeScreenState extends State<HomeScreen> {
                                             : Icons.subtitles_off_rounded,
                                       ),
                                     ),
-                                    IconButton(
-                                      tooltip: _favoriteLabel(
-                                        favoriteTarget,
-                                        favorite: favorite,
-                                      ),
-                                      onPressed: () => _persist(
-                                        widget.library.toggleFavorite(
+                                    // Live channels alone are starrable, so a
+                                    // film or an episode has no star here.
+                                    if (Library.canFavorite(favoriteTarget))
+                                      IconButton(
+                                        tooltip: _favoriteLabel(
                                           favoriteTarget,
+                                          favorite: favorite,
+                                        ),
+                                        onPressed: () => _persist(
+                                          widget.library.toggleFavorite(
+                                            favoriteTarget,
+                                          ),
+                                        ),
+                                        icon: Icon(
+                                          favorite
+                                              ? Icons.star_rounded
+                                              : Icons.star_outline_rounded,
+                                          color: favorite
+                                              ? const Color(0xFF8AE8BE)
+                                              : Colors.white70,
                                         ),
                                       ),
-                                      icon: Icon(
-                                        favorite
-                                            ? Icons.star_rounded
-                                            : Icons.star_outline_rounded,
-                                        color: favorite
-                                            ? const Color(0xFF8AE8BE)
-                                            : Colors.white70,
-                                      ),
-                                    ),
                                     IconButton(
                                       focusNode: _playerCloseFocus,
                                       tooltip: 'Close player',

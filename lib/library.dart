@@ -756,11 +756,13 @@ class Library extends ChangeNotifier {
   List<Channel> get favoriteChannels {
     final cached = _favoriteChannels;
     if (cached != null) return cached;
-    final byUrl = {for (final channel in channels) channel.url: channel};
-    return _favoriteChannels = [
-      for (final url in favorites)
-        if (byUrl[url] != null) byUrl[url]!,
-    ];
+    final byUrl = {
+      for (final channel in channels)
+        // Films and series were starrable once. Anything left over from then
+        // is left out rather than shown in a row that no longer takes them.
+        if (canFavorite(channel)) channel.url: channel,
+    };
+    return _favoriteChannels = [for (final url in favorites) ?byUrl[url]];
   }
 
   void _setFavorites(Iterable<String> urls) {
@@ -801,7 +803,15 @@ class Library extends ChangeNotifier {
   }
 
   /// Adds a favourite at the end of the list, or removes an existing one.
+  /// Whether [channel] is something that can be starred.
+  ///
+  /// Only live channels are. A film or a series is remembered by what has been
+  /// watched of it, which is what the In Progress queue carries, so a star on
+  /// one would only be a second list saying the same thing.
+  static bool canFavorite(Channel channel) => channel.kind == MediaKind.live;
+
   Future<void> toggleFavorite(Channel channel) {
+    if (!canFavorite(channel)) return Future.value();
     if (_favoriteUrls.remove(channel.url)) {
       favorites.remove(channel.url);
     } else {

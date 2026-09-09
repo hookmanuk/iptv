@@ -1,5 +1,5 @@
 {
-    "version": "0.5.11",
-    "build": 37,
-    "notes": "Adds login-free TMDB recommendations based on locally watched movies and TV series, filtered to released, unwatched titles in the IPTV catalogue."
+    "version": "0.5.13",
+    "build": 39,
+    "notes": "Home rows bounce at their end instead of dropping onto the row below, and come back where they were left; artwork is cached on disk between runs; Browse All matches the filter beside it and opens on the category list."
 }

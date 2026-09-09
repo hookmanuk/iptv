@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'artwork.dart';
 import 'channel.dart';
 
 /// The logo for a channel, falling back to a generic icon when a playlist
@@ -48,7 +50,7 @@ class ChannelLogo extends StatelessWidget {
             ],
           );
     if (channel.logo == null) return fallback;
-    return Image.network(
+    return Artwork(
       channel.logo!,
       fit: fit,
       errorBuilder: (_, _, _) => fallback,
@@ -261,8 +263,7 @@ class _FavoriteTileState extends State<FavoriteTile> {
           : DragTarget<int>(
               onWillAcceptWithDetails: (details) =>
                   details.data != widget.index,
-              onAcceptWithDetails: (details) =>
-                  widget.onMoveHere(details.data),
+              onAcceptWithDetails: (details) => widget.onMoveHere(details.data),
               builder: (context, candidate, _) => LongPressDraggable<int>(
                 data: widget.index,
                 delay: const Duration(milliseconds: 250),

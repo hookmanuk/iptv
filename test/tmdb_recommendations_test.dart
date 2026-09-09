@@ -63,63 +63,66 @@ void main() {
     expect(result.map((item) => item.recommendationRank), [1, 1]);
   });
 
-  test('a large catalogue is matched by title without a rescan', () async {
-    final library = Library(await SharedPreferences.getInstance());
-    // The size a provider's film catalogue actually runs to. Matching used to
-    // normalize every one of these names afresh for each recommendation, which
-    // is the work that took a television box down.
-    final catalogue = [
-      const Channel(
-        name: 'Seed Film (2020)',
-        url: 'https://example.com/movie/seed.mkv',
-        kind: MediaKind.movie,
-        metadata: {'tmdbId': '10', 'year': '2020'},
-      ),
-      for (var index = 0; index < 20000; index++)
-        Channel(
-          name: 'Filler Film $index (201${index % 10})',
-          url: 'https://example.com/movie/filler-$index.mkv',
+  test(
+    'a large catalogue is matched by title without a rescan',
+    () async {
+      final library = Library(await SharedPreferences.getInstance());
+      // The size a provider's film catalogue actually runs to. Matching used to
+      // normalize every one of these names afresh for each recommendation, which
+      // is the work that took a television box down.
+      final catalogue = [
+        const Channel(
+          name: 'Seed Film (2020)',
+          url: 'https://example.com/movie/seed.mkv',
           kind: MediaKind.movie,
-          metadata: {'year': '201${index % 10}'},
+          metadata: {'tmdbId': '10', 'year': '2020'},
         ),
-      // Carries no TMDB id, so it can only be found by its title.
-      const Channel(
-        name: 'Wanted Film (2025)',
-        url: 'https://example.com/movie/wanted.mkv',
-        kind: MediaKind.movie,
-        metadata: {'year': '2025'},
-      ),
-    ];
-    await library.replace(catalogue, 'Test');
-    await library.markWatched('https://example.com/movie/seed.mkv');
-    final recommendations = TmdbRecommendations(
-      library: library,
-      credentials: const TmdbCredentials(),
-      loader: (kind, sources) async => [
-        for (var rank = 0; rank < 200; rank++)
-          TmdbTrendingItem(
-            {'unmatched title $rank'},
-            tmdbId: 500 + rank,
-            firstAired: DateTime(2024),
-            recommendationRank: rank + 1,
+        for (var index = 0; index < 20000; index++)
+          Channel(
+            name: 'Filler Film $index (201${index % 10})',
+            url: 'https://example.com/movie/filler-$index.mkv',
+            kind: MediaKind.movie,
+            metadata: {'year': '201${index % 10}'},
           ),
-        TmdbTrendingItem(
-          {'wanted film'},
-          firstAired: DateTime(2025),
-          recommendationRank: 4,
+        // Carries no TMDB id, so it can only be found by its title.
+        const Channel(
+          name: 'Wanted Film (2025)',
+          url: 'https://example.com/movie/wanted.mkv',
+          kind: MediaKind.movie,
+          metadata: {'year': '2025'},
         ),
-      ],
-    );
-    addTearDown(recommendations.dispose);
+      ];
+      await library.replace(catalogue, 'Test');
+      await library.markWatched('https://example.com/movie/seed.mkv');
+      final recommendations = TmdbRecommendations(
+        library: library,
+        credentials: const TmdbCredentials(),
+        loader: (kind, sources) async => [
+          for (var rank = 0; rank < 200; rank++)
+            TmdbTrendingItem(
+              {'unmatched title $rank'},
+              tmdbId: 500 + rank,
+              firstAired: DateTime(2024),
+              recommendationRank: rank + 1,
+            ),
+          TmdbTrendingItem(
+            {'wanted film'},
+            firstAired: DateTime(2025),
+            recommendationRank: 4,
+          ),
+        ],
+      );
+      addTearDown(recommendations.dispose);
 
-    await recommendations.load(movies);
+      await recommendations.load(movies);
 
-    expect(recommendations.error(movies), isNull);
-    expect(
-      recommendations.forScope(movies).map((channel) => channel.name),
-      ['Wanted Film (2025)'],
-    );
-  }, timeout: const Timeout(Duration(seconds: 30)));
+      expect(recommendations.error(movies), isNull);
+      expect(recommendations.forScope(movies).map((channel) => channel.name), [
+        'Wanted Film (2025)',
+      ]);
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
 
   test('resolves a movie seed by exact title and year', () async {
     final requested = <Uri>[];

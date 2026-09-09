@@ -3,7 +3,7 @@ description: A personal IPTV player for Windows and Android.
 publish_to: none
 # Bump on every change so a build can be told apart from the one before it,
 # and keep release/version.json in step - a test checks that they match.
-version: 0.5.11+37
+version: 0.5.13+39
 environment:
   sdk: ^3.11.4
 dependencies:
@@ -17,6 +17,7 @@ dependencies:
   file_picker: ^10.0.0
   shared_preferences: ^2.5.0
   package_info_plus: ^9.0.0
+  path_provider: ^2.1.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
