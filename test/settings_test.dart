@@ -124,6 +124,35 @@ void main() {
     expect(find.textContaining('Confirm the install'), findsOneWidget);
   });
 
+  testWidgets('updating scrolls its outcome into view', (tester) async {
+    // Short enough that the panel outgrows the dialog, as it does on a
+    // television, so what updating reports lands below the fold.
+    await tester.binding.setSurfaceSize(const Size(700, 420));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (_) async => true,
+      ),
+    );
+    final panel = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+
+    final position = tester.state<ScrollableState>(panel).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.pixels, position.maxScrollExtent);
+    expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
   testWidgets('an installer that refuses to open says so', (tester) async {
     await openSettings(
       tester,

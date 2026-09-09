@@ -143,7 +143,7 @@ void main() {
     expect(find.byKey(const Key('kind-switch')), findsOneWidget);
     expect(find.text('Cinema'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('browser-hide')));
+    await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('kind-switch')), findsNothing);
   });
@@ -187,7 +187,7 @@ void main() {
     // Starring a channel promotes it to the home view.
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-hide')));
+    await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
     final tile = find.byKey(
       const ValueKey('favorite-https://example.com/news'),
@@ -226,6 +226,89 @@ void main() {
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
     expect(Focus.of(tester.element(favorite)).hasPrimaryFocus, isTrue);
+  });
+
+  /// Whether whatever holds the focus sits inside the widget marked [key].
+  bool focusedInside(Key key) {
+    final context = FocusManager.instance.primaryFocus?.context;
+    if (context == null) return false;
+    var found = false;
+    context.visitAncestorElements((element) {
+      found = element.widget.key == key;
+      return !found;
+    });
+    return found;
+  }
+
+  testWidgets('an empty catalogue is still reachable, on its kind switch', (
+    tester,
+  ) async {
+    final store = await library();
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+    ], 'Playlist');
+    await store.toggleFavorite(
+      const Channel(name: 'News', url: 'https://example.com/news'),
+    );
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    // Nothing but a live channel is starred, so Movies lists nothing at all.
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('channel-https://example.com/news')),
+      findsNothing,
+    );
+
+    // Leave for the favourites and reach back across. With no row to land on
+    // it is the Live/Movies/TV switch that takes the focus, which is the way
+    // back out of a catalogue with nothing in it.
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
+    expect(focusedInside(const Key('kind-switch')), isTrue);
+  });
+
+  testWidgets('a held Up stops at the top of the list, not in the title bar', (
+    tester,
+  ) async {
+    final store = await library();
+    await store.replace(const [
+      Channel(name: 'News', url: 'https://example.com/news'),
+      Channel(name: 'Sport', url: 'https://example.com/sport'),
+    ], 'Playlist');
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+
+    // Held down, so every press lands within a few milliseconds of the last.
+    for (var press = 0; press < 8; press++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+    }
+    expect(focusedInside(const Key('kind-switch')), isTrue);
+    expect(focusedInside(const Key('browser-toggle')), isFalse);
+
+    // Released and settled — real time has to pass, since that is what tells
+    // a hold from a press — and the title bar is a press away again.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 500)),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(focusedInside(const Key('kind-switch')), isFalse);
   });
 
   testWidgets('populated library fits a short landscape window', (

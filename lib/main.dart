@@ -254,6 +254,27 @@ class _HomeScreenState extends State<HomeScreen> {
   final _browserRegion = FocusNode(debugLabel: 'browser', skipTraversal: true)
     ..canRequestFocus = false;
 
+  /// The title bar, marked so it can be held out of reach while Up is being
+  /// held down, and so an empty list can still be left through it.
+  final _headerRegion = FocusNode(debugLabel: 'title bar', skipTraversal: true)
+    ..canRequestFocus = false;
+
+  /// The Live/Movies/TV switch. Reaching a list with nothing in it lands here:
+  /// picking another catalogue is the only way out of an empty one.
+  final _kindSwitchRegion =
+      FocusNode(debugLabel: 'kind switch', skipTraversal: true)
+        ..canRequestFocus = false;
+
+  /// Holding Up runs the highlight to the top of a list, and letting it carry
+  /// straight on into the title bar overshoots the Live/Movies/TV switch most
+  /// viewers were heading for. The bar is shut off for as long as Up keeps
+  /// arriving, and stays shut until the button has been released and settled,
+  /// so reaching it takes a fresh press.
+  static const _headerHoldGap = Duration(milliseconds: 250);
+  static const _headerSettle = Duration(milliseconds: 450);
+  Timer? _headerTimer;
+  DateTime? _lastUpAt;
+
   /// The last control focused inside each region, so leaving and returning
   /// lands where the user left off.
   FocusNode? _homeLastFocus;
@@ -387,6 +408,7 @@ class _HomeScreenState extends State<HomeScreen> {
             .asNameMap()[widget.library.recommendationSort] ??
         RecommendationSort.newest;
     FocusManager.instance.addListener(_trackFocus);
+    HardwareKeyboard.instance.addHandler(_guardHeader);
     // The channel list opens with the app, and takes the focus, unless the
     // viewer has turned that off in Settings.
     _browserOpen =
@@ -413,9 +435,13 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_trackFocus);
+    HardwareKeyboard.instance.removeHandler(_guardHeader);
     _search.dispose();
     _homeRegion.dispose();
     _browserRegion.dispose();
+    _headerTimer?.cancel();
+    _headerRegion.dispose();
+    _kindSwitchRegion.dispose();
     _firstRowFocus.dispose();
     _firstFavoriteFocus.dispose();
     _resumeFocus.dispose();
@@ -515,16 +541,62 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Watches Up on its way down the focus chain, so a held button cannot run
+  /// the highlight out of the top of a list and on into the title bar.
+  /// Reads the key before the focus manager gets it, so the bar is already
+  /// shut off by the time the press is turned into a move. Nothing is
+  /// consumed: every handler here reports the event as still unhandled.
+  bool _guardHeader(KeyEvent event) {
+    if (event is KeyUpEvent || event.logicalKey != LogicalKeyboardKey.arrowUp) {
+      return false;
+    }
+    final now = DateTime.now();
+    final previous = _lastUpAt;
+    _lastUpAt = now;
+    // A held button arrives as repeats on most remotes and as a stream of
+    // separate presses on the rest. Either way the viewer is running up the
+    // list rather than aiming at the title bar.
+    final held =
+        event is KeyRepeatEvent ||
+        (previous != null && now.difference(previous) < _headerHoldGap);
+    // Shutting the bar off while the focus is already inside it would drop
+    // the focus altogether.
+    final inHeader =
+        FocusManager.instance.primaryFocus?.ancestors.contains(_headerRegion) ??
+        false;
+    if (!held || inHeader) return false;
+    _headerRegion.descendantsAreFocusable = false;
+    _headerTimer?.cancel();
+    _headerTimer = Timer(_headerSettle, () {
+      _headerRegion.descendantsAreFocusable = true;
+    });
+    return false;
+  }
+
+  /// The first control inside [region] that a remote can reach. Walked here
+  /// rather than read from traversalDescendants, which is empty for a node
+  /// that cannot take the focus itself — which every region here is.
+  static FocusNode? _firstFocusable(FocusNode region) => region.descendants
+      .where((node) => node.canRequestFocus && !node.skipTraversal)
+      .firstOrNull;
+
   /// Returns focus to where the user left a region, or to a sensible first
   /// control when that is gone.
   void _focusRegion(FocusNode region, FocusNode? last, {FocusNode? preferred}) {
     for (final node in [last, preferred]) {
-      if (node != null && node.context != null && node.canRequestFocus) {
+      // A node left behind by a list that has since been rebuilt still holds
+      // the context it was given and still answers to canRequestFocus, so it
+      // has to be asked whether that context is still in the tree. Without
+      // that it takes the request and quietly drops it, stranding the viewer
+      // wherever they pressed from — which is what an empty list used to do.
+      if (node != null &&
+          (node.context?.mounted ?? false) &&
+          node.canRequestFocus) {
         node.requestFocus();
         return;
       }
     }
-    region.traversalDescendants.firstOrNull?.requestFocus();
+    _firstFocusable(region)?.requestFocus();
   }
 
   void _setBrowserOpen(bool open) {
@@ -604,14 +676,21 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _focusBrowser() {
+    // With nothing in the list there is no first row to land on, so the
+    // Live/Movies/TV switch takes the focus instead: a catalogue or a
+    // recommendation list with nothing in it still has to be reachable, and
+    // picking another one is the way out of it.
+    final preferred = (_firstRowFocus.context?.mounted ?? false)
+        ? _firstRowFocus
+        : _firstFocusable(_kindSwitchRegion);
     _focusRegion(
       _browserRegion,
-      _series != null && _episodeReturnFocus.context != null
+      _series != null && (_episodeReturnFocus.context?.mounted ?? false)
           ? _episodeReturnFocus
-          : _browserReturnFocus.context != null
+          : (_browserReturnFocus.context?.mounted ?? false)
           ? _browserReturnFocus
           : _browserLastFocus,
-      preferred: _firstRowFocus,
+      preferred: preferred,
     );
   }
 
@@ -1488,8 +1567,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 appBar: PreferredSize(
                   preferredSize: const Size.fromHeight(_titleBarHeight),
                   child: Focus(
-                    canRequestFocus: false,
-                    skipTraversal: true,
+                    focusNode: _headerRegion,
                     onKeyEvent: (_, event) {
                       if (event is KeyDownEvent &&
                           event.logicalKey == LogicalKeyboardKey.arrowDown &&
@@ -2146,11 +2224,6 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ),
-                    IconButton(
-                      tooltip: 'Hide all channels',
-                      onPressed: () => _setBrowserOpen(false),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
                   ],
                 ),
                 Padding(
@@ -2292,16 +2365,9 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(child: _kindSwitch()),
-                    IconButton(
-                      key: const Key('browser-hide'),
-                      tooltip: 'Hide all channels',
-                      onPressed: () => _setBrowserOpen(false),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
+                Focus(
+                  focusNode: _kindSwitchRegion,
+                  child: _kindSwitch(),
                 ),
                 const SizedBox(height: 10),
                 // The category comes first: the search below it looks inside

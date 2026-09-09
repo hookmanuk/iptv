@@ -93,6 +93,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// modes at all, which is where the choice is not offered.
   List<double> _refreshRates = const [];
 
+  /// The panel outgrows a television's dialog, so the update's progress and
+  /// its outcome are added below the fold. Each step scrolls them into view.
+  final _scroll = ScrollController();
+
   /// A check that failed leaves the update available to try anyway: a missing
   /// version file should not be able to block updating altogether.
   bool get _canUpdate =>
@@ -107,6 +111,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     unawaited(_readVersion());
     unawaited(_checkForUpdate());
     unawaited(_readRefreshRates());
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Brings the end of the panel into view, where updating reports itself.
+  /// The list has to be rebuilt with the new text in it before it can be
+  /// scrolled to.
+  void _revealUpdateStatus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   Future<void> _readRefreshRates() async {
@@ -218,6 +242,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _cancel() {
     if (_stage != _Stage.downloading) return;
     setState(() => _cancelRequested = true);
+    _revealUpdateStatus();
   }
 
   Future<void> _update() async {
@@ -229,6 +254,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _message = null;
       _cancelRequested = false;
     });
+    _revealUpdateStatus();
     try {
       final download = widget.downloader ?? _downloadUpdate;
       final path = await download((progress) {
@@ -242,19 +268,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _cancelRequested = false;
           _message = 'Update cancelled.';
         });
+        _revealUpdateStatus();
         return;
       }
       setState(() => _stage = _Stage.installing);
+      _revealUpdateStatus();
       final install = widget.installer ?? SystemChannel.installUpdate;
       final started = await install(path);
       if (!mounted) return;
       setState(() {
         _stage = started ? _Stage.done : _Stage.failed;
+        // Android refuses the installer outright until this app is allowed to
+        // install unknown apps, and says nothing while doing so — which is
+        // what made the first attempt at updating look like a dead button.
+        // The host opens that setting on the way out; this names it, so the
+        // viewer knows what they have been taken there to do.
         _message = started
             ? 'Confirm the install when the system asks. If it refuses, allow '
                   'this app to install unknown apps and try again.'
-            : 'The downloaded update could not be opened.';
+            : 'The downloaded update could not be opened. Allow IPTV to '
+                  'install unknown apps, then press Try again.';
       });
+      _revealUpdateStatus();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -263,6 +298,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'The update could not be downloaded. Check your connection and '
             'try again.';
       });
+      _revealUpdateStatus();
     }
   }
 
@@ -322,158 +358,162 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final busy = _stage == _Stage.downloading || _stage == _Stage.installing;
     final canUpdate = SystemChannel.isSupported();
     return AlertDialog(
-      // Two switches and an update panel outgrow a television's dialog, so it
-      // scrolls rather than overflowing.
-      scrollable: true,
       title: const Text('Settings'),
+      // Two switches and an update panel outgrow a television's dialog, so the
+      // content scrolls rather than overflowing. It carries its own controller
+      // rather than using AlertDialog's own scrolling, so that updating can
+      // bring its progress and its outcome into view as they arrive.
       content: SizedBox(
         width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('IPTV', style: TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 4),
-            Text(
-              _version.isEmpty ? 'Reading version...' : 'Version $_version',
-              key: const Key('app-version'),
-              style: const TextStyle(color: Colors.white70),
-            ),
-            SwitchListTile(
-              key: const Key('show-episode-plots'),
-              contentPadding: EdgeInsets.zero,
-              value: widget.library.showEpisodePlots,
-              onChanged: _setShowEpisodePlots,
-              title: const Text('Show episode descriptions'),
-              subtitle: const Text(
-                'They often give away what happens in the episode.',
-                style: TextStyle(height: 1.4),
-              ),
-            ),
-            SwitchListTile(
-              key: const Key('hide-watched-series'),
-              contentPadding: EdgeInsets.zero,
-              value: widget.library.hideWatchedSeries,
-              onChanged: _setHideWatchedSeries,
-              title: const Text('Hide fully watched series'),
-              subtitle: const Text(
-                'Keeps a series out of the lists once every episode of it '
-                'has been watched.',
-                style: TextStyle(height: 1.4),
-              ),
-            ),
-            const Divider(height: 24),
-            SwitchListTile(
-              key: const Key('browser-on-start'),
-              contentPadding: EdgeInsets.zero,
-              value: widget.library.browserOnStart,
-              onChanged: _setBrowserOnStart,
-              title: const Text('Show all channels on start'),
-              subtitle: const Text(
-                'Opens the channel list with the app, ready to pick from.',
-                style: TextStyle(height: 1.4),
-              ),
-            ),
-            if (_refreshRates.length > 1) ...[
-              const Divider(height: 24),
-              const Text(
-                'Display refresh rate',
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
+        child: SingleChildScrollView(
+          controller: _scroll,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('IPTV', style: TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 4),
-              const Text(
-                'What the menus run at. Playback still switches to match '
-                'whatever is being watched.',
-                style: TextStyle(color: Colors.white70, height: 1.4),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<double>(
-                key: const Key('app-refresh-rate'),
-                initialValue:
-                    _refreshRates.contains(widget.library.appRefreshRate)
-                    ? widget.library.appRefreshRate
-                    : null,
-                isExpanded: true,
-                decoration: const InputDecoration(isDense: true),
-                items: [
-                  const DropdownMenuItem<double>(
-                    value: null,
-                    child: Text('Leave as is'),
-                  ),
-                  for (final rate in _refreshRates)
-                    DropdownMenuItem<double>(
-                      value: rate,
-                      child: Text('${_formatRate(rate)} Hz'),
-                    ),
-                ],
-                onChanged: _setAppRefreshRate,
-              ),
-            ],
-            const Divider(height: 24),
-            Text(
-              key: const Key('update-status'),
-              switch ((canUpdate, _check)) {
-                (false, _) =>
-                  'Updates are published as an Android package. On Windows, '
-                      'replace the installed folder with a new build.',
-                (_, _Check.checking) => 'Checking for updates...',
-                (_, _Check.available) =>
-                  'Version ${_latest!.version} is available.',
-                (_, _Check.upToDate) => 'This is the latest version.',
-                (_, _Check.failed) =>
-                  'Could not check for updates. You can still try updating.',
-              },
-              style: TextStyle(
-                height: 1.5,
-                color: _check == _Check.available && canUpdate
-                    ? colors.primary
-                    : Colors.white70,
-              ),
-            ),
-            if (canUpdate &&
-                _check == _Check.available &&
-                _latest?.notes != null) ...[
-              const SizedBox(height: 8),
               Text(
-                _latest!.notes!,
-                style: const TextStyle(color: Colors.white54, height: 1.5),
-              ),
-            ],
-            if (_stage == _Stage.downloading) ...[
-              const SizedBox(height: 18),
-              LinearProgressIndicator(
-                value: _progress == 0 ? null : _progress,
-                minHeight: 6,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _progress == 0
-                    ? 'Downloading...'
-                    : 'Downloading ${(_progress * 100).round()}%',
+                _version.isEmpty ? 'Reading version...' : 'Version $_version',
+                key: const Key('app-version'),
                 style: const TextStyle(color: Colors.white70),
               ),
-            ],
-            if (_stage == _Stage.installing) ...[
-              const SizedBox(height: 18),
-              const Text(
-                'Opening the installer...',
-                style: TextStyle(color: Colors.white70),
-              ),
-            ],
-            if (_message != null) ...[
-              const SizedBox(height: 18),
-              Text(
-                _message!,
-                key: const Key('update-message'),
-                style: TextStyle(
-                  height: 1.5,
-                  color: _stage == _Stage.failed
-                      ? colors.error
-                      : colors.primary,
+              SwitchListTile(
+                key: const Key('show-episode-plots'),
+                contentPadding: EdgeInsets.zero,
+                value: widget.library.showEpisodePlots,
+                onChanged: _setShowEpisodePlots,
+                title: const Text('Show episode descriptions'),
+                subtitle: const Text(
+                  'They often give away what happens in the episode.',
+                  style: TextStyle(height: 1.4),
                 ),
               ),
+              SwitchListTile(
+                key: const Key('hide-watched-series'),
+                contentPadding: EdgeInsets.zero,
+                value: widget.library.hideWatchedSeries,
+                onChanged: _setHideWatchedSeries,
+                title: const Text('Hide fully watched series'),
+                subtitle: const Text(
+                  'Keeps a series out of the lists once every episode of it '
+                  'has been watched.',
+                  style: TextStyle(height: 1.4),
+                ),
+              ),
+              const Divider(height: 24),
+              SwitchListTile(
+                key: const Key('browser-on-start'),
+                contentPadding: EdgeInsets.zero,
+                value: widget.library.browserOnStart,
+                onChanged: _setBrowserOnStart,
+                title: const Text('Show all channels on start'),
+                subtitle: const Text(
+                  'Opens the channel list with the app, ready to pick from.',
+                  style: TextStyle(height: 1.4),
+                ),
+              ),
+              if (_refreshRates.length > 1) ...[
+                const Divider(height: 24),
+                const Text(
+                  'Display refresh rate',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'What the menus run at. Playback still switches to match '
+                  'whatever is being watched.',
+                  style: TextStyle(color: Colors.white70, height: 1.4),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<double>(
+                  key: const Key('app-refresh-rate'),
+                  initialValue:
+                      _refreshRates.contains(widget.library.appRefreshRate)
+                      ? widget.library.appRefreshRate
+                      : null,
+                  isExpanded: true,
+                  decoration: const InputDecoration(isDense: true),
+                  items: [
+                    const DropdownMenuItem<double>(
+                      value: null,
+                      child: Text('Leave as is'),
+                    ),
+                    for (final rate in _refreshRates)
+                      DropdownMenuItem<double>(
+                        value: rate,
+                        child: Text('${_formatRate(rate)} Hz'),
+                      ),
+                  ],
+                  onChanged: _setAppRefreshRate,
+                ),
+              ],
+              const Divider(height: 24),
+              Text(
+                key: const Key('update-status'),
+                switch ((canUpdate, _check)) {
+                  (false, _) =>
+                    'Updates are published as an Android package. On Windows, '
+                        'replace the installed folder with a new build.',
+                  (_, _Check.checking) => 'Checking for updates...',
+                  (_, _Check.available) =>
+                    'Version ${_latest!.version} is available.',
+                  (_, _Check.upToDate) => 'This is the latest version.',
+                  (_, _Check.failed) =>
+                    'Could not check for updates. You can still try updating.',
+                },
+                style: TextStyle(
+                  height: 1.5,
+                  color: _check == _Check.available && canUpdate
+                      ? colors.primary
+                      : Colors.white70,
+                ),
+              ),
+              if (canUpdate &&
+                  _check == _Check.available &&
+                  _latest?.notes != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _latest!.notes!,
+                  style: const TextStyle(color: Colors.white54, height: 1.5),
+                ),
+              ],
+              if (_stage == _Stage.downloading) ...[
+                const SizedBox(height: 18),
+                LinearProgressIndicator(
+                  value: _progress == 0 ? null : _progress,
+                  minHeight: 6,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _progress == 0
+                      ? 'Downloading...'
+                      : 'Downloading ${(_progress * 100).round()}%',
+                  style: const TextStyle(color: Colors.white70),
+                ),
+              ],
+              if (_stage == _Stage.installing) ...[
+                const SizedBox(height: 18),
+                const Text(
+                  'Opening the installer...',
+                  style: TextStyle(color: Colors.white70),
+                ),
+              ],
+              if (_message != null) ...[
+                const SizedBox(height: 18),
+                Text(
+                  _message!,
+                  key: const Key('update-message'),
+                  style: TextStyle(
+                    height: 1.5,
+                    color: _stage == _Stage.failed
+                        ? colors.error
+                        : colors.primary,
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
       actions: [

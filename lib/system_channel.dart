@@ -113,7 +113,8 @@ class SystemChannel {
   }
 
   /// Opens the system installer for a downloaded package. The user confirms
-  /// the install; nothing happens silently.
+  /// the install; nothing happens silently. Where the host is not allowed to
+  /// install packages, it opens that setting instead and reports failure.
   static Future<bool> installUpdate(String path) async {
     if (!isSupported()) return false;
     final started = await channel.invokeMethod<bool>('installUpdate', {

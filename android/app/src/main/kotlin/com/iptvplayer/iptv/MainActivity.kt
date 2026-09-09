@@ -1,9 +1,12 @@
 package com.iptvplayer.iptv
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
 import androidx.core.content.FileProvider
@@ -187,24 +190,79 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
+     * Whether this app is allowed to install packages. Android blocks the
+     * installer outright until it is, and on a television it does so without
+     * showing the viewer anything, which is what made the first attempt at
+     * updating look like a button that does nothing.
+     */
+    private fun canInstallPackages(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            packageManager.canRequestPackageInstalls()
+
+    /**
      * Hands the downloaded package to the system installer. The user still
      * confirms the install, and must have allowed this app to install unknown
      * apps; nothing is installed silently.
+     *
+     * Where that permission is missing, the setting that grants it is opened
+     * instead and this reports failure, so the viewer is told what to do
+     * rather than left watching nothing happen.
      */
     private fun installUpdate(path: String?): Boolean {
         val file = if (path.isNullOrEmpty()) updateFile() else File(path)
         if (!file.exists() || file.length() == 0L) return false
+        if (!canInstallPackages()) {
+            openInstallPermission()
+            return false
+        }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        startActivity(
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        Intent.FLAG_ACTIVITY_NEW_TASK
+        val install = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+            )
+        }
+        return try {
+            startActivity(install)
+            true
+        } catch (_: ActivityNotFoundException) {
+            // Some television builds ship no viewer for a package, but still
+            // answer the installer's own action.
+            try {
+                startActivity(
+                    @Suppress("DEPRECATION")
+                    Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                        data = uri
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_ACTIVITY_NEW_TASK
+                        )
+                    }
                 )
+                true
+            } catch (_: Throwable) {
+                false
             }
-        )
-        return true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Opens the per-app "install unknown apps" setting for this app. */
+    private fun openInstallPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Throwable) {
+            // A television without that screen leaves the viewer the app's
+            // own settings entry, which is beyond what we can open for them.
+        }
     }
 
     override fun onDestroy() {

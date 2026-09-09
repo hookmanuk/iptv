@@ -180,7 +180,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('A Series'), findsOneWidget);
     expect(find.text('1. Pilot'), findsNothing);
-    expect(find.byKey(const Key('browser-hide')), findsOneWidget);
+    // Back on the catalogue rather than in the series, so the switch is up.
+    expect(find.byKey(const Key('kind-switch')), findsOneWidget);
   });
 
   testWidgets('the pane beside the browser follows the highlighted item', (
@@ -550,7 +551,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-hide')));
+    await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
 
     expect(

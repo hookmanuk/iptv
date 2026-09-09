@@ -3,7 +3,7 @@ description: A personal IPTV player for Windows and Android.
 publish_to: none
 # Bump on every change so a build can be told apart from the one before it,
 # and keep release/version.json in step - a test checks that they match.
-version: 0.5.1+27
+version: 0.5.3+29
 environment:
   sdk: ^3.11.4
 dependencies:
