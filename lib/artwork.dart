@@ -37,9 +37,25 @@ abstract final class ArtworkCache {
 
   static Future<Directory?> _open() => _directory ??= () async {
     try {
-      final support = await getApplicationSupportDirectory();
-      final directory = Directory('${support.path}/artwork');
+      // This is disposable data, so keep it in Android's cache area. Fire TV
+      // can then clear artwork without clearing the account, favourites,
+      // settings, or watch history held in the app's data area.
+      final cache = await getApplicationCacheDirectory();
+      final directory = Directory('${cache.path}/artwork');
       if (!directory.existsSync()) await directory.create(recursive: true);
+      try {
+        // Artwork was originally stored as application data. Remove that old
+        // cache after upgrading so Fire TV's Clear cache action can account
+        // for all artwork written by current versions.
+        final support = await getApplicationSupportDirectory();
+        final legacy = Directory('${support.path}/artwork');
+        if (legacy.absolute.path != directory.absolute.path &&
+            legacy.existsSync()) {
+          await legacy.delete(recursive: true);
+        }
+      } on Object {
+        // Failure to remove an obsolete cache must not disable the new one.
+      }
       return directory;
     } on Object {
       // No plugin, no permission, no disk: the artwork still shows, it is
@@ -183,6 +199,33 @@ class CachedArtwork extends ImageProvider<CachedArtwork> {
   String toString() => 'CachedArtwork("$url", scale: $scale)';
 }
 
+/// The smallest TMDB rendition that can fill [physicalWidth].
+///
+/// Providers commonly put `/original/` artwork in their catalogues. Keeping
+/// that URL would make a 288-pixel card download and cache a 2000-pixel poster.
+/// TMDB's width-sized renditions contain the same artwork at a more useful
+/// resolution. The largest one is deliberately capped at 780 pixels: that is
+/// already sharp on a high-density card without the memory cost of an
+/// original poster.
+@visibleForTesting
+String sizedArtworkUrl(String url, int physicalWidth) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.host.toLowerCase() != 'image.tmdb.org') return url;
+
+  final segments = uri.pathSegments;
+  if (segments.length < 4 || segments[0] != 't' || segments[1] != 'p') {
+    return url;
+  }
+
+  const widths = [92, 154, 185, 342, 500, 780];
+  final width = widths.firstWhere(
+    (candidate) => candidate >= physicalWidth,
+    orElse: () => widths.last,
+  );
+  final resized = [...segments]..[2] = 'w$width';
+  return uri.replace(pathSegments: resized).toString();
+}
+
 /// Artwork from the network, kept on disk between runs.
 ///
 /// The same call [Image.network] takes, so that every picture in the app is
@@ -195,6 +238,26 @@ class Artwork extends StatelessWidget {
   final ImageErrorWidgetBuilder errorBuilder;
 
   @override
-  Widget build(BuildContext context) =>
-      Image(image: CachedArtwork(url), fit: fit, errorBuilder: errorBuilder);
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final pixelRatio = MediaQuery.devicePixelRatioOf(context);
+      final width = _physicalPixels(constraints.maxWidth, pixelRatio);
+      final height = _physicalPixels(constraints.maxHeight, pixelRatio);
+      final resolvedUrl = sizedArtworkUrl(url, width ?? 780);
+      final provider = ResizeImage(
+        CachedArtwork(resolvedUrl),
+        width: width,
+        height: height,
+        // Preserve the source's aspect ratio while bounding decoded memory.
+        // Card posters already have the same shape as their destination.
+        policy: ResizeImagePolicy.fit,
+      );
+      return Image(image: provider, fit: fit, errorBuilder: errorBuilder);
+    },
+  );
+
+  static int? _physicalPixels(double logicalPixels, double pixelRatio) {
+    if (!logicalPixels.isFinite || logicalPixels <= 0) return null;
+    return (logicalPixels * pixelRatio).ceil().clamp(1, 2048);
+  }
 }

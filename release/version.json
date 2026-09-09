@@ -1,5 +1,5 @@
 {
-    "version": "0.5.13",
-    "build": 39,
-    "notes": "Home rows bounce at their end instead of dropping onto the row below, and come back where they were left; artwork is cached on disk between runs; Browse All matches the filter beside it and opens on the category list."
+    "version": "0.5.14",
+    "build": 40,
+    "notes": "Homepage redesign, new features, and bug fixes."
 }
