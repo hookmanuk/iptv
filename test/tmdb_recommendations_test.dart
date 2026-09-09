@@ -14,6 +14,14 @@ import 'package:iptv/tmdb_recommendations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  /// A widget test's clock does not drive a real isolate, so matching runs
+  /// here for the duration of one. The unit tests leave it where it belongs.
+  void matchOnThisIsolate() {
+    final onIsolate = TmdbRecommendations.runner;
+    TmdbRecommendations.runner = <T>(T Function() work) async => work();
+    addTearDown(() => TmdbRecommendations.runner = onIsolate);
+  }
+
   // The lists the app asks for: films, documentaries, and TV.
   const movies = (kind: MediaKind.movie, documentaries: false);
   const documentaries = (kind: MediaKind.movie, documentaries: true);
@@ -54,6 +62,64 @@ void main() {
     expect(result.map((item) => item.tmdbId), [21, 22]);
     expect(result.map((item) => item.recommendationRank), [1, 1]);
   });
+
+  test('a large catalogue is matched by title without a rescan', () async {
+    final library = Library(await SharedPreferences.getInstance());
+    // The size a provider's film catalogue actually runs to. Matching used to
+    // normalize every one of these names afresh for each recommendation, which
+    // is the work that took a television box down.
+    final catalogue = [
+      const Channel(
+        name: 'Seed Film (2020)',
+        url: 'https://example.com/movie/seed.mkv',
+        kind: MediaKind.movie,
+        metadata: {'tmdbId': '10', 'year': '2020'},
+      ),
+      for (var index = 0; index < 20000; index++)
+        Channel(
+          name: 'Filler Film $index (201${index % 10})',
+          url: 'https://example.com/movie/filler-$index.mkv',
+          kind: MediaKind.movie,
+          metadata: {'year': '201${index % 10}'},
+        ),
+      // Carries no TMDB id, so it can only be found by its title.
+      const Channel(
+        name: 'Wanted Film (2025)',
+        url: 'https://example.com/movie/wanted.mkv',
+        kind: MediaKind.movie,
+        metadata: {'year': '2025'},
+      ),
+    ];
+    await library.replace(catalogue, 'Test');
+    await library.markWatched('https://example.com/movie/seed.mkv');
+    final recommendations = TmdbRecommendations(
+      library: library,
+      credentials: const TmdbCredentials(),
+      loader: (kind, sources) async => [
+        for (var rank = 0; rank < 200; rank++)
+          TmdbTrendingItem(
+            {'unmatched title $rank'},
+            tmdbId: 500 + rank,
+            firstAired: DateTime(2024),
+            recommendationRank: rank + 1,
+          ),
+        TmdbTrendingItem(
+          {'wanted film'},
+          firstAired: DateTime(2025),
+          recommendationRank: 4,
+        ),
+      ],
+    );
+    addTearDown(recommendations.dispose);
+
+    await recommendations.load(movies);
+
+    expect(recommendations.error(movies), isNull);
+    expect(
+      recommendations.forScope(movies).map((channel) => channel.name),
+      ['Wanted Film (2025)'],
+    );
+  }, timeout: const Timeout(Duration(seconds: 30)));
 
   test('resolves a movie seed by exact title and year', () async {
     final requested = <Uri>[];
@@ -186,6 +252,7 @@ void main() {
   testWidgets('Recommended needs no login and uses local history', (
     tester,
   ) async {
+    matchOnThisIsolate();
     final library = Library(await SharedPreferences.getInstance());
     const seed = Channel(
       name: 'Seed Film (2020)',
@@ -244,6 +311,7 @@ void main() {
   testWidgets('documentaries and films recommend from their own history', (
     tester,
   ) async {
+    matchOnThisIsolate();
     final library = Library(await SharedPreferences.getInstance());
     const filmSeed = Channel(
       name: 'Seed Film (2020)',

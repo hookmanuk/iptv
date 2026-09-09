@@ -101,6 +101,19 @@ class ChannelTile extends StatefulWidget {
 class _ChannelTileState extends State<ChannelTile> {
   bool _focused = false;
 
+  /// A remote or a keyboard highlights a row by focusing it, and a tap has to
+  /// do the same: without this, the row a finger just opened the details of
+  /// was left looking untouched.
+  FocusNode? _ownFocus;
+
+  FocusNode get _focusNode => widget.focusNode ?? (_ownFocus ??= FocusNode());
+
+  @override
+  void dispose() {
+    _ownFocus?.dispose();
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(covariant ChannelTile oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -210,10 +223,13 @@ class _ChannelTileState extends State<ChannelTile> {
                     },
               child: InkWell(
                 autofocus: widget.autofocus,
-                focusNode: widget.focusNode,
+                focusNode: _focusNode,
                 onFocusChange: _onFocusChange,
                 onHover: widget.onHover,
-                onTap: widget.onPlay,
+                onTap: () {
+                  _focusNode.requestFocus();
+                  widget.onPlay();
+                },
                 onLongPress: widget.onMenu,
                 onSecondaryTap: widget.onMenu,
                 borderRadius: BorderRadius.circular(11),

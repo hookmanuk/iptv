@@ -446,9 +446,7 @@ class TmdbApi {
 /// or null where it names none. Providers list the same title once per
 /// release, so this is what tells those copies apart.
 int? mediaTitleYear(String value) {
-  final match = RegExp(
-    r'[\[(]((?:19|20)\d{2})[\])]\s*$',
-  ).firstMatch(value.trim());
+  final match = _bracketedYear.firstMatch(value.trim());
   return match == null ? null : int.parse(match[1]!);
 }
 
@@ -456,15 +454,22 @@ int? mediaTitleYear(String value) {
 /// strict enough that short, unrelated catalogue names do not collide.
 String normalizeMediaTitle(String value) => value
     .toLowerCase()
-    .replaceFirst(RegExp(r'\s*[\[(](?:19|20)\d{2}[\])]\s*$'), '')
+    .replaceFirst(_trailingYear, '')
     .replaceAll('&', ' and ')
-    .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+    .replaceAll(_notAlphanumeric, ' ')
     .trim()
-    .replaceAll(RegExp(r'\s+'), ' ');
+    .replaceAll(_runsOfSpace, ' ');
 
 /// A catalogue title suitable for a TMDB text search, without a provider's
 /// trailing `(2026)` or `[2026]` disambiguator.
-String mediaSearchTitle(String value) => value
-    .trim()
-    .replaceFirst(RegExp(r'\s*[\[(](?:19|20)\d{2}[\])]\s*$'), '')
-    .trim();
+String mediaSearchTitle(String value) =>
+    value.trim().replaceFirst(_trailingYear, '').trim();
+
+// Built once rather than per call. Matching a recommendation against a
+// catalogue runs these over every title in it, so a provider's fifty thousand
+// films used to mean a quarter of a million throwaway patterns — enough to
+// exhaust a television box before it had matched anything.
+final _bracketedYear = RegExp(r'[\[(]((?:19|20)\d{2})[\])]\s*$');
+final _trailingYear = RegExp(r'\s*[\[(](?:19|20)\d{2}[\])]\s*$');
+final _notAlphanumeric = RegExp(r'[^a-z0-9]+');
+final _runsOfSpace = RegExp(r'\s+');

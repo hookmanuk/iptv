@@ -1,3 +1,5 @@
+import 'dart:isolate';
+
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
@@ -19,6 +21,14 @@ class TmdbRecommendations extends ChangeNotifier {
     required this.credentials,
     this.loader,
   });
+
+  /// Runs the matching. Another isolate in the app, since that is the whole
+  /// point of it; overridable because a widget test drives a clock of its own,
+  /// which a real isolate does not answer to.
+  @visibleForTesting
+  static Future<T> Function<T>(T Function() work) runner = _onOwnIsolate;
+
+  static Future<T> _onOwnIsolate<T>(T Function() work) => Isolate.run(work);
 
   final Library library;
   final TmdbCredentials credentials;
@@ -92,7 +102,7 @@ class TmdbRecommendations extends ChangeNotifier {
           client.close();
         }
       }
-      _matches[scope] = _match(scope, recommendations);
+      _matches[scope] = await _match(scope, recommendations);
     } on TmdbException catch (error) {
       _errors[scope] = error.message;
     } catch (_) {
@@ -123,41 +133,51 @@ class TmdbRecommendations extends ChangeNotifier {
   ) async {
     final combined = <TmdbTrendingItem>[];
     final seenIds = <int>{};
+    // Held back and written in one go at the end: storing each answer as it
+    // arrives re-encodes the whole cache once per watched title.
+    final store = <String, Map<String, dynamic>>{};
     var answered = 0;
     TmdbException? failure;
-    for (final source in sources) {
-      final key = _sourceKey(kind, source);
-      final cached = library.cachedRecommendation(key);
-      if (cached != null) {
-        answered++;
-        final id = (cached['id'] as num?)?.toInt();
-        if (id != null) _resolvedSourceIds[key] = id;
-        if (id != null && !seenIds.add(id)) continue;
-        for (final value in (cached['items'] as List?) ?? const []) {
-          final item = TmdbTrendingItem.fromJson(value);
-          if (item != null) combined.add(item);
-        }
-        continue;
-      }
-      try {
-        final id = _resolvedSourceIds[key] ?? await api.searchId(kind, source);
-        if (id == null) {
+    try {
+      for (final source in sources) {
+        final key = _sourceKey(kind, source);
+        final cached = library.cachedRecommendation(key);
+        if (cached != null) {
           answered++;
-          await library.cacheRecommendation(key, const {'items': []});
+          final id = (cached['id'] as num?)?.toInt();
+          if (id != null) _resolvedSourceIds[key] = id;
+          if (id != null && !seenIds.add(id)) continue;
+          for (final value in (cached['items'] as List?) ?? const []) {
+            final item = TmdbTrendingItem.fromJson(value);
+            if (item != null) combined.add(item);
+          }
           continue;
         }
-        _resolvedSourceIds[key] = id;
-        answered++;
-        if (!seenIds.add(id)) continue;
-        final items = await api.recommendationsForId(kind, id);
-        combined.addAll(items);
-        await library.cacheRecommendation(key, {
-          'id': id,
-          'items': [for (final item in items) item.toJson()],
-        });
-      } on TmdbException catch (error) {
-        failure = error;
+        try {
+          final id =
+              _resolvedSourceIds[key] ?? await api.searchId(kind, source);
+          if (id == null) {
+            answered++;
+            store[key] = const {'items': []};
+            continue;
+          }
+          _resolvedSourceIds[key] = id;
+          answered++;
+          if (!seenIds.add(id)) continue;
+          final items = await api.recommendationsForId(kind, id);
+          combined.addAll(items);
+          store[key] = {
+            'id': id,
+            'items': [for (final item in items) item.toJson()],
+          };
+        } on TmdbException catch (error) {
+          failure = error;
+        }
       }
+    } finally {
+      // Whatever did answer is worth keeping, even where the run as a whole
+      // gave up part-way: the seeds that failed are simply retried next time.
+      if (store.isNotEmpty) await library.cacheRecommendations(store);
     }
     // Nothing at all came back, so the failure is the answer.
     if (answered == 0 && failure != null) throw failure;
@@ -198,46 +218,55 @@ class TmdbRecommendations extends ChangeNotifier {
     return sources;
   }
 
-  List<_RecommendationMatch> _match(
+  /// Pairs what TMDB recommended with what the catalogue actually carries.
+  ///
+  /// The catalogue is reduced to the few fields matching needs and handed to
+  /// another isolate, which is where every title in it is normalized and
+  /// indexed. On a television that work is far too much to do between two
+  /// frames, and doing it on the interface isolate is what used to take the
+  /// app down.
+  Future<List<_RecommendationMatch>> _match(
     RecommendationScope scope,
     List<TmdbTrendingItem> recommendations,
-  ) {
-    final catalogue = library.channels
-        .where((item) => item.kind == scope.kind)
-        .toList();
-    final byId = <int, Channel>{};
-    for (final channel in catalogue) {
-      final id = int.tryParse(channel.metadata['tmdbId'] ?? '');
-      if (id != null) byId.putIfAbsent(id, () => channel);
-    }
-    final matched = <String, _RecommendationMatch>{};
+  ) async {
+    final catalogue = [
+      for (final channel in library.channels)
+        if (channel.kind == scope.kind)
+          _CatalogueEntry(
+            url: channel.url,
+            name: channel.name,
+            year: channel.metadata['year'],
+            tmdbId: int.tryParse(channel.metadata['tmdbId'] ?? ''),
+          ),
+    ];
+    final byUrl = {
+      for (final channel in library.channels) channel.url: channel,
+    };
     final today = DateTime.now();
-    final cutoff = DateTime.utc(today.year, today.month, today.day);
-    for (final (rank, recommendation) in recommendations.indexed) {
-      if (recommendation.firstAired?.isAfter(cutoff) ?? false) continue;
-      Channel? channel = recommendation.tmdbId == null
-          ? null
-          : byId[recommendation.tmdbId];
-      channel ??= _titleMatch(catalogue, recommendation);
-      if (channel == null || _watched(channel) || _dismissed(channel)) {
-        continue;
-      }
-      final sourceRank = recommendation.recommendationRank ?? rank + 1;
-      final existing = matched[channel.url];
-      if (existing == null) {
-        matched[channel.url] = _RecommendationMatch(
-          channel: channel,
-          date: recommendation.firstAired,
-          firstSeen: rank,
-          matches: 1,
-          bestRank: sourceRank,
-          rankTotal: sourceRank,
-        );
-      } else {
-        matched[channel.url] = existing.add(sourceRank);
-      }
-    }
-    final ranked = matched.values.toList();
+    final request = _MatchRequest(
+      catalogue: catalogue,
+      recommendations: recommendations,
+      // Anything not yet released is no use as a recommendation, and what has
+      // been watched or turned down has already had its answer.
+      cutoff: DateTime.utc(today.year, today.month, today.day),
+      excluded: {
+        for (final channel in library.channels)
+          if (_watched(channel) || _dismissed(channel)) channel.url,
+      },
+    );
+    final rows = await runner(() => _matchRecommendations(request));
+    final ranked = [
+      for (final row in rows)
+        if (byUrl[row.url] case final channel?)
+          _RecommendationMatch(
+            channel: channel,
+            date: row.date,
+            firstSeen: row.firstSeen,
+            matches: row.matches,
+            bestRank: row.bestRank,
+            rankTotal: row.rankTotal,
+          ),
+    ];
     ranked.sort(_byNewest);
     _subtitles[scope] = {
       for (final item in ranked) item.channel.url: item.subtitle,
@@ -250,28 +279,6 @@ class TmdbRecommendations extends ChangeNotifier {
         ),
     };
     return ranked;
-  }
-
-  Channel? _titleMatch(
-    List<Channel> catalogue,
-    TmdbTrendingItem recommendation,
-  ) {
-    final year = recommendation.firstAired?.year;
-    final candidates = catalogue
-        .where((channel) {
-          if (!recommendation.titles.contains(
-            normalizeMediaTitle(channel.name),
-          )) {
-            return false;
-          }
-          final channelYear =
-              int.tryParse(channel.metadata['year'] ?? '') ??
-              mediaTitleYear(channel.name);
-          return year == null || channelYear == null || channelYear == year;
-        })
-        .take(2)
-        .toList();
-    return candidates.length == 1 ? candidates.single : null;
   }
 
   bool _dismissed(Channel channel) => library.isNotInterested(channel.url);
@@ -309,6 +316,138 @@ class TmdbRecommendations extends ChangeNotifier {
     }
     return right.compareTo(left);
   }
+}
+
+/// One catalogue title reduced to what matching needs, and to what can cross
+/// between isolates: no Channel, no library, nothing that holds a listener.
+class _CatalogueEntry {
+  const _CatalogueEntry({
+    required this.url,
+    required this.name,
+    required this.year,
+    required this.tmdbId,
+  });
+
+  final String url;
+  final String name;
+
+  /// The provider's own year, still as the text it supplied it as. Parsing it
+  /// is the isolate's work, along with falling back to the name's own year.
+  final String? year;
+  final int? tmdbId;
+}
+
+/// Everything the matcher needs, gathered on the interface isolate where the
+/// library lives and read on the one that does the work.
+class _MatchRequest {
+  const _MatchRequest({
+    required this.catalogue,
+    required this.recommendations,
+    required this.cutoff,
+    required this.excluded,
+  });
+
+  final List<_CatalogueEntry> catalogue;
+  final List<TmdbTrendingItem> recommendations;
+  final DateTime cutoff;
+
+  /// Catalogue URLs already watched or turned down, which no longer have
+  /// anything to be recommended about them.
+  final Set<String> excluded;
+}
+
+/// A matched title, named by URL: the Channel it belongs to is looked up again
+/// on the isolate that owns it.
+class _MatchRow {
+  const _MatchRow({
+    required this.url,
+    required this.date,
+    required this.firstSeen,
+    required this.matches,
+    required this.bestRank,
+    required this.rankTotal,
+  });
+
+  final String url;
+  final DateTime? date;
+  final int firstSeen;
+  final int matches;
+  final int bestRank;
+  final int rankTotal;
+
+  _MatchRow add(int rank) => _MatchRow(
+    url: url,
+    date: date,
+    firstSeen: firstSeen,
+    matches: matches + 1,
+    bestRank: rank < bestRank ? rank : bestRank,
+    rankTotal: rankTotal + rank,
+  );
+}
+
+/// Matches TMDB's answers against the catalogue, off the interface isolate.
+///
+/// The catalogue is indexed once, by TMDB id and by normalized title, and each
+/// recommendation is then a lookup. Scanning the whole catalogue afresh for
+/// every recommendation — normalizing all fifty thousand names each time — is
+/// what made this too much work to survive on a television.
+List<_MatchRow> _matchRecommendations(_MatchRequest request) {
+  final catalogue = request.catalogue;
+  final byId = <int, int>{};
+  final byTitle = <String, List<int>>{};
+  final years = List<int?>.filled(catalogue.length, null);
+  for (final (index, entry) in catalogue.indexed) {
+    final id = entry.tmdbId;
+    if (id != null) byId.putIfAbsent(id, () => index);
+    (byTitle[normalizeMediaTitle(entry.name)] ??= <int>[]).add(index);
+    years[index] = int.tryParse(entry.year ?? '') ?? mediaTitleYear(entry.name);
+  }
+
+  final matched = <String, _MatchRow>{};
+  for (final (rank, recommendation) in request.recommendations.indexed) {
+    if (recommendation.firstAired?.isAfter(request.cutoff) ?? false) continue;
+    final id = recommendation.tmdbId;
+    final index =
+        (id == null ? null : byId[id]) ??
+        _titleMatch(byTitle, years, recommendation);
+    if (index == null) continue;
+    final url = catalogue[index].url;
+    if (request.excluded.contains(url)) continue;
+    final sourceRank = recommendation.recommendationRank ?? rank + 1;
+    final existing = matched[url];
+    matched[url] =
+        existing?.add(sourceRank) ??
+        _MatchRow(
+          url: url,
+          date: recommendation.firstAired,
+          firstSeen: rank,
+          matches: 1,
+          bestRank: sourceRank,
+          rankTotal: sourceRank,
+        );
+  }
+  return matched.values.toList();
+}
+
+/// The one catalogue title a recommendation names, or null where the catalogue
+/// carries none of them or carries more than one. Two candidates are no better
+/// than none: picking either would be a guess at which release was meant.
+int? _titleMatch(
+  Map<String, List<int>> byTitle,
+  List<int?> years,
+  TmdbTrendingItem recommendation,
+) {
+  final year = recommendation.firstAired?.year;
+  int? found;
+  for (final title in recommendation.titles) {
+    for (final index in byTitle[title] ?? const <int>[]) {
+      final entryYear = years[index];
+      if (year != null && entryYear != null && entryYear != year) continue;
+      if (found != null && found != index) return null;
+      found = index;
+    }
+  }
+  return found;
 }
 
 /// Where a recommendation stands: the best position TMDB gave it among any

@@ -12,6 +12,28 @@ class SystemChannel {
   /// Overridable so tests can pretend to be on Android.
   static bool Function() isSupported = () => Platform.isAndroid;
 
+  /// Whether the viewer is holding this device rather than pointing a remote
+  /// at it: a phone or tablet, as against a television box or a desktop with a
+  /// mouse. Touch has no hover, so a list row there has to show its details
+  /// before it plays; asked of the host once and remembered.
+  ///
+  /// Overridable so tests can pretend either way.
+  static Future<bool> Function() isHandheld = _isHandheld;
+
+  static Future<bool>? _handheld;
+
+  static Future<bool> _isHandheld() =>
+      _handheld ??= _askHost().catchError((Object _) => false);
+
+  static Future<bool> _askHost() async {
+    if (Platform.isIOS) return true;
+    if (!Platform.isAndroid) return false;
+    final television = await channel.invokeMethod<bool>('isTelevision');
+    // An older build of the host that does not answer is assumed to be the
+    // television the app started life on.
+    return television == false;
+  }
+
   /// Maps the stream onto the 50Hz or 60Hz television family, then asks the
   /// Android host for that exact refresh rate. Returns whether it was found.
   static Future<bool> matchFrameRate(double fps) async {

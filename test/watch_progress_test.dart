@@ -51,6 +51,18 @@ void main() {
     return store;
   }
 
+  /// Opening a row from the list. A phone-width layout shows the row's details
+  /// on the first tap and opens it on the second; a wide one opens it outright,
+  /// and the row is gone by then.
+  Future<void> openRow(WidgetTester tester, Finder row) async {
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    if (row.evaluate().isNotEmpty) {
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+    }
+  }
+
   Future<void> pumpAndOpenSeries(
     WidgetTester tester,
     Library store, {
@@ -359,10 +371,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Movies'));
     await tester.pumpAndSettle();
-    await tester.tap(
+    await openRow(
+      tester,
       find.byKey(const ValueKey('channel-https://example.com/movie/7.mkv')),
     );
-    await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Add to favourites'));
     await tester.pump();

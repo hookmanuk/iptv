@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
+import 'package:iptv/system_channel.dart';
 import 'package:iptv/tmdb_api.dart';
 import 'package:iptv/xtream_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -64,6 +65,18 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Opening a row from the list. A phone-width layout shows the row's details
+  /// on the first tap and opens it on the second; a wide one opens it outright,
+  /// and the row is gone by then.
+  Future<void> openRow(WidgetTester tester, Finder row) async {
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    if (row.evaluate().isNotEmpty) {
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+    }
+  }
+
   testWidgets('the browser switches between live, movies and series', (
     tester,
   ) async {
@@ -107,8 +120,7 @@ void main() {
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
 
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
+    await openRow(tester, seriesRow);
     expect(requested, ['12']);
     expect(find.text('1. Pilot'), findsOneWidget);
     expect(find.text('2 episodes'), findsOneWidget);
@@ -117,10 +129,14 @@ void main() {
     await tester.tap(find.byKey(const Key('series-back')));
     await tester.pumpAndSettle();
     expect(find.text('1. Pilot'), findsNothing);
-    expect(find.text('A Series'), findsOneWidget);
+    // The details pane a phone-width tap opened names the series too, so this
+    // looks for the row itself.
+    expect(
+      find.descendant(of: seriesRow, matching: find.text('A Series')),
+      findsOneWidget,
+    );
 
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
+    await openRow(tester, seriesRow);
     await tester.tap(find.text('1. Pilot'));
     await tester.pump();
     // media_kit has no native player under test, so the video surface throws;
@@ -143,8 +159,7 @@ void main() {
     await openBrowser(tester);
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
+    await openRow(tester, seriesRow);
 
     final first = find.byKey(
       const ValueKey('channel-https://example.com/series/10.mkv'),
@@ -178,10 +193,84 @@ void main() {
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('A Series'), findsOneWidget);
+    expect(
+      find.descendant(of: seriesRow, matching: find.text('A Series')),
+      findsOneWidget,
+    );
     expect(find.text('1. Pilot'), findsNothing);
     // Back on the catalogue rather than in the series, so the switch is up.
     expect(find.byKey(const Key('kind-switch')), findsOneWidget);
+  });
+
+  for (final (label, size) in [
+    ('portrait', Size(600, 1000)),
+    ('landscape', Size(1000, 600)),
+  ]) {
+    testWidgets('a $label phone tap shows a film before it plays it', (
+      tester,
+    ) async {
+      final store = await libraryWith();
+      SystemChannel.isHandheld = () async => true;
+      addTearDown(() => SystemChannel.isHandheld = () async => false);
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        IptvApp(
+          library: store,
+          infoLoader: (_, channel) async =>
+              MediaInfo(plot: 'All about ${channel.name}.'),
+          playbackBuilder: (_) => const SizedBox.shrink(),
+        ),
+      );
+      await openBrowser(tester);
+      await tester.tap(find.text('Movies'));
+      await tester.pumpAndSettle();
+
+      final filmRow = find.byKey(
+        const ValueKey('channel-https://example.com/movie/7.mkv'),
+      );
+      // The first tap brings the details up beside — or under — the list,
+      // leaving the row where it is.
+      await tester.tap(filmRow);
+      await tester.pumpAndSettle();
+      expect(find.text('MOVIE INFO'), findsOneWidget);
+      expect(find.text('All about A Film.'), findsOneWidget);
+      expect(find.byTooltip('Close player'), findsNothing);
+      expect(filmRow, findsOneWidget);
+      // The tapped row is highlighted, the same as one a remote moved onto.
+      expect(Focus.of(tester.element(filmRow)).hasFocus, isTrue);
+
+      // The second tap on the same row plays it.
+      await tester.tap(filmRow);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Close player'), findsOneWidget);
+    });
+  }
+
+  testWidgets('a phone tap opens a series on the second press', (tester) async {
+    final store = await libraryWith();
+    SystemChannel.isHandheld = () async => true;
+    addTearDown(() => SystemChannel.isHandheld = () async => false);
+    await tester.binding.setSurfaceSize(const Size(1000, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(library: store, seriesLoader: (_, _) async => episodes),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+    expect(find.text('1. Pilot'), findsNothing);
+    expect(find.text('SERIES INFO'), findsOneWidget);
+
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('channel-https://example.com/series/10.mkv')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('the pane beside the browser follows the highlighted item', (
@@ -508,8 +597,7 @@ void main() {
     await openBrowser(tester);
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
+    await openRow(tester, seriesRow);
 
     expect(find.textContaining('Sign in with Xtream Codes'), findsOneWidget);
   });
@@ -532,8 +620,7 @@ void main() {
     await openBrowser(tester);
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
-    await tester.tap(seriesRow);
-    await tester.pumpAndSettle();
+    await openRow(tester, seriesRow);
 
     expect(find.text('The provider is unavailable.'), findsOneWidget);
     await tester.tap(find.text('Try again'));

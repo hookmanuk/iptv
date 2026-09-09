@@ -321,6 +321,13 @@ class _HomeScreenState extends State<HomeScreen> {
   /// list is a stream of highlights, so it settles rather than following each
   /// one: a rebuild and a request to the provider are worth only a pause.
   Channel? _preview;
+  /// The row whose details a phone tap just brought up: the next tap on it
+  /// opens it rather than showing the same details again.
+  String? _openRequested;
+  /// Whether this is a phone or tablet rather than a television or a desktop.
+  /// Touch has no hover to show a row's details with, so a row there takes a
+  /// tap to show them and a second one to open it.
+  bool _handheld = false;
   Timer? _previewTimer;
   static const _previewDelay = Duration(milliseconds: 300);
 
@@ -418,6 +425,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) _focusBrowser();
       });
     }
+    unawaited(_loadHandheld());
     unawaited(_loadDisplayRates());
     unawaited(_applyAppRefreshRate());
     _watchForStaleCatalogue();
@@ -610,6 +618,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _closeSeries();
         _previewTimer?.cancel();
         _preview = null;
+        _openRequested = null;
       }
     });
     // The newly shown region has to build before it can take focus.
@@ -630,7 +639,39 @@ class _HomeScreenState extends State<HomeScreen> {
     _previewTimer?.cancel();
     if (_preview?.url == channel?.url) return;
     _previewTimer = Timer(_previewDelay, () {
-      if (mounted) setState(() => _preview = channel);
+      if (mounted) {
+        setState(() {
+          _preview = channel;
+          // Highlighting a row on the way to tapping it must not spend the
+          // tap that showed its details.
+          if (_openRequested != channel?.url) _openRequested = null;
+        });
+      }
+    });
+  }
+
+  Future<void> _loadHandheld() async {
+    final handheld = await SystemChannel.isHandheld();
+    if (mounted && handheld != _handheld) setState(() => _handheld = handheld);
+  }
+
+  /// Opening a row from the list. A remote highlights a row before it opens
+  /// it, and a mouse hovers it, so the details are already up by the time the
+  /// viewer presses — the press plays. A finger has neither: on a phone or
+  /// tablet the first tap on a film or series brings its details up, and only
+  /// a second tap on the same row plays it — or, for a series, opens the
+  /// episode list.
+  void _activateRow(Channel channel) {
+    final details = _details(channel);
+    if (!_handheld || details == null || _openRequested == channel.url) {
+      _openRequested = null;
+      _open(channel);
+      return;
+    }
+    _previewTimer?.cancel();
+    setState(() {
+      _openRequested = channel.url;
+      _preview = details;
     });
   }
 
@@ -640,7 +681,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// since crossing from the list is a fresh start on the grid.
   void _leaveBrowserForHome() {
     _previewTimer?.cancel();
-    if (_preview != null) setState(() => _preview = null);
+    if (_preview != null) {
+      setState(() {
+        _preview = null;
+        _openRequested = null;
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _focusRegion(_homeRegion, null, preferred: _firstFavoriteFocus);
@@ -888,6 +934,19 @@ class _HomeScreenState extends State<HomeScreen> {
   /// of it.
   int _episodeIndexOf(Channel channel) =>
       _episodes?.indexWhere((episode) => episode.url == channel.url) ?? -1;
+
+  /// The details pane for [channel]: beside the browser on a wide screen, and
+  /// sharing the screen with it on a phone.
+  Widget _infoPanel(Channel channel) => MediaInfoPanel(
+    key: ValueKey(channel.url),
+    channel: channel,
+    library: widget.library,
+    loader: widget.infoLoader ?? _loadMediaInfo,
+    isEpisode: _episodeIndexOf(channel) >= 0,
+    recommendation: _recommendedView
+        ? _recommendations.subtitleFor(_scope, channel)
+        : null,
+  );
 
   Future<void> _showInfo(Channel channel) => showDialog<void>(
     context: context,
@@ -1735,24 +1794,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                           _browserOpen &&
                                               _preview != null &&
                                               _preview!.kind != MediaKind.live
-                                          ? MediaInfoPanel(
-                                              key: ValueKey(_preview!.url),
-                                              channel: _preview!,
-                                              library: widget.library,
-                                              loader:
-                                                  widget.infoLoader ??
-                                                  _loadMediaInfo,
-                                              isEpisode:
-                                                  _episodeIndexOf(_preview!) >=
-                                                  0,
-                                              recommendation: _recommendedView
-                                                  ? _recommendations
-                                                        .subtitleFor(
-                                                          _scope,
-                                                          _preview!,
-                                                        )
-                                                  : null,
-                                            )
+                                          ? _infoPanel(_preview!)
                                           : _favoritesHome(columns: columns),
                                     ),
                                   ),
@@ -1760,8 +1802,35 @@ class _HomeScreenState extends State<HomeScreen> {
                               );
                             }
                             // The browser covers a phone screen, so it replaces the
-                            // home view rather than squeezing beside it.
-                            if (_browserOpen) return browser;
+                            // home view rather than squeezing beside it. The
+                            // details of the row the viewer tapped share that
+                            // screen — beside the list in landscape, under it
+                            // in portrait — so the row stays in reach for the
+                            // tap that opens it.
+                            if (_browserOpen) {
+                              final preview = _preview;
+                              if (preview == null ||
+                                  preview.kind == MediaKind.live) {
+                                return browser;
+                              }
+                              final panel = _infoPanel(preview);
+                              return constraints.maxWidth >=
+                                      constraints.maxHeight
+                                  ? Row(
+                                      children: [
+                                        Expanded(child: browser),
+                                        const VerticalDivider(width: 1),
+                                        Expanded(child: panel),
+                                      ],
+                                    )
+                                  : Column(
+                                      children: [
+                                        Expanded(child: browser),
+                                        const Divider(height: 1),
+                                        Expanded(child: panel),
+                                      ],
+                                    );
+                            }
                             return Focus(
                               focusNode: _homeRegion,
                               child: _favoritesHome(columns: columns),
@@ -2621,7 +2690,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     : index == 0
                     ? _firstRowFocus
                     : null,
-                onPlay: () => _open(channel),
+                onPlay: () => _activateRow(channel),
               );
             },
           ),

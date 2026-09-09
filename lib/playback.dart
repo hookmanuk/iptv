@@ -364,7 +364,11 @@ class _AndroidPlaybackState extends State<Playback> {
     child: Stack(
       fit: StackFit.expand,
       children: [
-        NativeVideoPlayer(controller: _player),
+        // The native view hit-tests opaquely and claims touches eagerly, so
+        // a tap on the picture never reached the app's controls. Nothing on
+        // the video surface itself is tappable, so it stays out of hit
+        // testing and taps fall through to the player's overlay.
+        IgnorePointer(child: NativeVideoPlayer(controller: _player)),
         if (_loading && _error == null) const _OpeningIndicator(),
         if (_error != null)
           ColoredBox(

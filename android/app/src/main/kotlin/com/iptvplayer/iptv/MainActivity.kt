@@ -1,7 +1,10 @@
 package com.iptvplayer.iptv
 
+import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -32,6 +35,7 @@ class MainActivity : FlutterActivity() {
                     "matchFrameRate" ->
                         result.success(preferRefreshRate(call.argument<Double>("refreshRate")))
                     "displayRefreshRates" -> result.success(displayRefreshRates())
+                    "isTelevision" -> result.success(isTelevision())
                     "keepScreenOn" -> {
                         keepScreenOn(call.argument<Boolean>("on") ?: false)
                         result.success(true)
@@ -49,6 +53,18 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /**
+     * Whether this is a television rather than something held in the hand.
+     * Leanback and the television UI mode are what a TV box reports; a device
+     * with no touchscreen at all is driven by a remote either way.
+     */
+    private fun isTelevision(): Boolean {
+        val uiMode = getSystemService(UiModeManager::class.java)
+        if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
 
     /**

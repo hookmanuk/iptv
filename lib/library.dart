@@ -440,10 +440,19 @@ class Library extends ChangeNotifier {
   }
 
   /// Stores a TMDB answer under [key], stamped with the time it arrived.
-  Future<void> cacheRecommendation(String key, Map<String, dynamic> value) {
-    _recommendationCache
-      ..remove(key)
-      ..[key] = {...value, 'at': DateTime.now().millisecondsSinceEpoch};
+  Future<void> cacheRecommendation(String key, Map<String, dynamic> value) =>
+      cacheRecommendations({key: value});
+
+  /// Stores several TMDB answers at once. The whole cache is re-encoded to be
+  /// written, so a load that asks about fifty watched titles writes once here
+  /// rather than fifty times over.
+  Future<void> cacheRecommendations(Map<String, Map<String, dynamic>> values) {
+    final at = DateTime.now().millisecondsSinceEpoch;
+    for (final entry in values.entries) {
+      _recommendationCache
+        ..remove(entry.key)
+        ..[entry.key] = {...entry.value, 'at': at};
+    }
     while (_recommendationCache.length > _maxRecommendationCacheEntries) {
       _recommendationCache.remove(_recommendationCache.keys.first);
     }
