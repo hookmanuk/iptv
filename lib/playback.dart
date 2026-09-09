@@ -238,10 +238,10 @@ class _AndroidPlaybackState extends State<Playback> {
     );
     _recovery = LiveRecovery(
       play: _player.play,
-      reconnect: () async {
-        await _open(keepSubtitlesOff: _subtitlesFailed);
-        if (mounted) _recovery.stalled();
-      },
+      // The reopened stream re-arms recovery through its own events. Arming
+      // it here would put the next reopening on a timer, which is a restart
+      // loop rather than a recovery.
+      reconnect: () async => _open(keepSubtitlesOff: _subtitlesFailed),
     );
     _player.addActivityListener(_onActivity);
     _player.addControlListener(_onControl);
@@ -293,6 +293,9 @@ class _AndroidPlaybackState extends State<Playback> {
     switch (event.state) {
       case PlayerActivityState.playing:
         widget.controller?.update(isPlaying: true);
+        // The stream is running again, so whatever recovery was under way is
+        // finished with.
+        _recovery.playing();
         _markStarted();
         _setLoading(false);
         unawaited(_chooseAudioTrack());
@@ -655,10 +658,9 @@ class _PlaybackState extends State<Playback> {
     _controller = VideoController(_player);
     _recovery = LiveRecovery(
       play: _player.play,
-      reconnect: () async {
-        await _open();
-        if (mounted) _recovery.stalled();
-      },
+      // Re-arming here would schedule the next reopening rather than react
+      // to one; the reopened stream's own events do that.
+      reconnect: _open,
     );
     widget.controller?.bind(
       togglePlayback: _togglePlayback,
@@ -669,7 +671,11 @@ class _PlaybackState extends State<Playback> {
     _subscriptions.addAll([
       _player.stream.playing.listen((playing) {
         widget.controller?.update(isPlaying: playing);
-        if (!playing && _started) _recovery.stalled();
+        if (playing) {
+          _recovery.playing();
+        } else if (_started) {
+          _recovery.stalled();
+        }
       }),
       _player.stream.tracks.listen((tracks) {
         final available = tracks.subtitle
@@ -716,8 +722,9 @@ class _PlaybackState extends State<Playback> {
         if (buffering) {
           _buffered = true;
           if (_started) _recovery.stalled();
-        } else if (_buffered) {
-          _markStarted();
+        } else {
+          _recovery.playing();
+          if (_buffered) _markStarted();
         }
       }),
     ]);

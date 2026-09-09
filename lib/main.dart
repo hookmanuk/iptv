@@ -1238,18 +1238,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// its episodes beside the description.
   void _openFromHome(Channel channel, {int? row, String? rowKey}) {
     if (channel.kind == MediaKind.live) {
+      // A live channel plays rather than showing details, but the card is
+      // still where the viewer came from: leaving the player lands on it.
+      setState(() => _markHomeReturn(channel, row: row, rowKey: rowKey));
       _open(channel);
       return;
     }
-    _restoreHomeUrl = null;
-    _restoreHomeRow = null;
-    _homeReturnOffset = _homeScroll.hasClients ? _homeScroll.offset : null;
-    // Both directions are remembered: how far down the rows the viewer was,
-    // and how far along the one they opened this from.
-    final rowScroll = rowKey == null ? null : _rowScrolls[rowKey];
-    _homeReturnRowOffset = (rowScroll?.hasClients ?? false)
-        ? rowScroll!.offset
-        : null;
     setState(() {
       _detail = channel;
       // The details take the screen, so the catalogue stands down; it is one
@@ -1258,24 +1252,34 @@ class _HomeScreenState extends State<HomeScreen> {
       _preview = null;
       _openRequested = null;
       _endReorder();
-      _restoreHomeUrl = channel.url;
-      _restoreHomeRow = row;
-      _restoreHomeRowKey = rowKey;
+      _markHomeReturn(channel, row: row, rowKey: rowKey);
     });
     if (channel.kind == MediaKind.series) {
       unawaited(_openSeries(channel, inBrowser: false));
     }
   }
 
-  /// Leaves the details for the rows, on the card they were opened from.
-  void _closeDetail() {
+  /// Notes the card the home rows were left from. Both directions are
+  /// remembered — how far down the rows the viewer was, and how far along the
+  /// one they opened this from — because both have to be put back before the
+  /// card exists to land on.
+  void _markHomeReturn(Channel channel, {int? row, String? rowKey}) {
+    _homeReturnOffset = _homeScroll.hasClients ? _homeScroll.offset : null;
+    final rowScroll = rowKey == null ? null : _rowScrolls[rowKey];
+    _homeReturnRowOffset = (rowScroll?.hasClients ?? false)
+        ? rowScroll!.offset
+        : null;
+    _restoreHomeUrl = channel.url;
+    _restoreHomeRow = row;
+    _restoreHomeRowKey = rowKey;
+  }
+
+  /// Puts the rows back as they were and hands focus to the card that was
+  /// opened from them.
+  void _restoreHomeCard() {
     final offset = _homeReturnOffset;
     final rowKey = _restoreHomeRowKey;
     final rowOffset = _homeReturnRowOffset;
-    setState(() {
-      _detail = null;
-      _closeSeries();
-    });
     _afterFrame(() {
       if (!mounted) return;
       _jumpTo(_homeScroll, offset);
@@ -1289,11 +1293,20 @@ class _HomeScreenState extends State<HomeScreen> {
           _homeRegion,
           (_homeReturnFocus.context?.mounted ?? false)
               ? _homeReturnFocus
-              : null,
+              : _homeLastFocus,
           preferred: _firstFavoriteFocus,
         );
       });
     });
+  }
+
+  /// Leaves the details for the rows, on the card they were opened from.
+  void _closeDetail() {
+    setState(() {
+      _detail = null;
+      _closeSeries();
+    });
+    _restoreHomeCard();
   }
 
   /// Opens a channel, film or episode. A series is a folder, so it drills the
@@ -1426,7 +1439,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     // Watching something can be the first source a recommendation row has.
     _primeHomeRows();
-    // Hand focus back to whichever view is behind the player.
+    // A live channel started from a home row goes straight to the player, so
+    // the card it was started from is what closing it lands on — the rows
+    // were torn down for playback and have to be put back first.
+    if (!_browserOpen &&
+        _detail == null &&
+        channel != null &&
+        _restoreHomeUrl == channel.url) {
+      _restoreHomeCard();
+      return;
+    }
+    // Otherwise focus goes back to whichever view is behind the player.
     _afterFrame(() {
       if (!mounted) return;
       if (!_browserOpen) {

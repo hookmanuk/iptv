@@ -578,6 +578,16 @@ void main() {
     // A live channel has nothing worth describing, so it opens in the player.
     expect(find.byTooltip('Close player'), findsOneWidget);
     expect(find.text('MOVIE INFO'), findsNothing);
+
+    // Leaving it lands back on the card it was started from, not on whatever
+    // the rebuilt rows happen to put first.
+    await tester.tap(find.byTooltip('Close player'));
+    await tester.pumpAndSettle();
+    final card = find.byKey(
+      const ValueKey('favorite-${'https://example.com/live/1.ts'}'),
+    );
+    expect(card, findsOneWidget);
+    expect(Focus.of(tester.element(card)).hasPrimaryFocus, isTrue);
   });
 
   /// A library of films, every one of them part-way through, so that the
