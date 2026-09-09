@@ -169,6 +169,24 @@ void main() {
       find.byKey(const ValueKey('card-${'https://example.com/series/12'}')),
       findsWidgets,
     );
+    final inProgress = find.ancestor(
+      of: rowTitled('IN PROGRESS'),
+      matching: find.byType(MediaRow),
+    );
+    final seriesCard = find.descendant(
+      of: inProgress,
+      matching: find.byKey(
+        const ValueKey('card-${'https://example.com/series/12'}'),
+      ),
+    );
+    expect(
+      find.descendant(of: seriesCard, matching: find.text('Comedy')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: seriesCard, matching: find.text('0/1 watched')),
+      findsNothing,
+    );
     expect(
       find.byKey(
         const ValueKey('card-${'https://example.com/series/10.mkv'}'),
@@ -282,6 +300,24 @@ void main() {
       find.byKey(const ValueKey('card-${'https://example.com/series/12'}')),
       findsWidgets,
     );
+    final inProgress = find.ancestor(
+      of: rowTitled('IN PROGRESS'),
+      matching: find.byType(MediaRow),
+    );
+    final seriesCard = find.descendant(
+      of: inProgress,
+      matching: find.byKey(
+        const ValueKey('card-${'https://example.com/series/12'}'),
+      ),
+    );
+    expect(
+      find.descendant(of: seriesCard, matching: find.text('Comedy')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: seriesCard, matching: find.text('1/2 watched')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('Browse All opens the sidebar and the close button hides it', (
@@ -335,6 +371,92 @@ void main() {
     expect(find.byKey(const Key('settings-button')), findsNothing);
     expect(find.text('Browse All'), findsNothing);
     expect(tester.getTopLeft(favourites).dy, lessThan(before));
+  });
+
+  testWidgets("focusing a card reveals its row's heading", (tester) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    final heading = find.text('TRENDING MOVIES', skipOffstage: false);
+    await Scrollable.ensureVisible(
+      tester.element(heading),
+      alignment: 0,
+      duration: Duration.zero,
+    );
+    final scroll = tester.widget<CustomScrollView>(
+      find.ancestor(of: heading, matching: find.byType(CustomScrollView)),
+    );
+    scroll.controller!.jumpTo(scroll.controller!.offset + 20);
+    await tester.pump();
+    expect(tester.getTopLeft(heading).dy, lessThan(0));
+
+    final row = find.ancestor(of: heading, matching: find.byType(MediaRow));
+    final card = find.descendant(
+      of: row,
+      matching: find.byKey(
+        const ValueKey('card-https://example.com/movie/1.mkv'),
+      ),
+    );
+    Focus.of(tester.element(card)).requestFocus();
+    await tester.pumpAndSettle();
+
+    expect(tester.getTopLeft(heading).dy, greaterThanOrEqualTo(0));
+  });
+
+  testWidgets('Down on the final home row stays on that row', (tester) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    // Follow the same traversal route as a remote. Programmatically focusing
+    // MediaCard's outer wrapper would bypass InkWell's own key event path.
+    for (var i = 0; i < find.byType(MediaRow).evaluate().length + 2; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    final focused = FocusManager.instance.primaryFocus;
+    expect(
+      focused?.context?.findAncestorWidgetOfExactType<MediaRow>()?.title,
+      'RECOMMENDED DOCUMENTARIES',
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+
+    expect(FocusManager.instance.primaryFocus, same(focused));
+  });
+
+  testWidgets('home cards omit the redundant media-kind icon', (tester) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    for (final card in find.byType(MediaCard).evaluate()) {
+      final inside = find.descendant(
+        of: find.byWidget(card.widget),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Icon &&
+              (widget.icon == Icons.movie_rounded ||
+                  widget.icon == Icons.video_library_rounded),
+        ),
+      );
+      expect(inside, findsNothing);
+    }
   });
 
   testWidgets('a film card shows its details, with Play focused', (

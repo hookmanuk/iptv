@@ -94,6 +94,29 @@ void main() {
     expect(playCount, 1);
   });
 
+  testWidgets('a handled Down press stays on the final row', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ChannelTile(
+          channel: second,
+          selected: false,
+          autofocus: true,
+          onArrowDown: () {},
+          onPlay: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    final tile = find.byKey(
+      const ValueKey('channel-https://example.com/sport'),
+    );
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+
+    expect(Focus.of(tester.element(tile)).hasPrimaryFocus, isTrue);
+  });
+
   testWidgets('touch can play and toggle favourite', (tester) async {
     var playCount = 0;
     var favoriteCount = 0;

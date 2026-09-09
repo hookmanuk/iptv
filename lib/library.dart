@@ -331,7 +331,10 @@ class Library extends ChangeNotifier {
   }
 
   /// Series part-way through: something of them is watched, or an episode is
-  /// mid-play, and something is left. Most recently watched first.
+  /// mid-play, and something is left. The series with the newest released
+  /// episode comes first, so a newly added episode brings its series back to
+  /// the head of the row. Watch recency breaks ties and orders series whose
+  /// provider supplied no episode dates.
   ///
   /// A series answers for itself here rather than through its episodes: what
   /// is left of one is a list to pick from, and its card opens on the episode
@@ -339,7 +342,41 @@ class Library extends ChangeNotifier {
   /// are the ones whose episodes were recorded.
   List<Channel> inProgressSeries() {
     final series = _channelsOfKind(MediaKind.series);
-    return [for (final url in _startedSeries()) ?series[url]];
+    final started = _startedSeries().toList();
+    final watchOrder = {for (final (index, url) in started.indexed) url: index};
+    started.sort((left, right) {
+      final leftRelease = _latestEpisodeRelease(left);
+      final rightRelease = _latestEpisodeRelease(right);
+      if (leftRelease != null || rightRelease != null) {
+        if (leftRelease == null) return 1;
+        if (rightRelease == null) return -1;
+        final byRelease = rightRelease.compareTo(leftRelease);
+        if (byRelease != 0) return byRelease;
+      }
+      return watchOrder[left]!.compareTo(watchOrder[right]!);
+    });
+    return [for (final url in started) ?series[url]];
+  }
+
+  DateTime? _latestEpisodeRelease(String seriesUrl) {
+    DateTime? latest;
+    for (final episode in _episodeChannels[seriesUrl] ?? const <Channel>[]) {
+      final raw = episode.metadata['released']?.trim();
+      if (raw == null || raw.isEmpty) continue;
+      DateTime? released = DateTime.tryParse(raw);
+      final timestamp = int.tryParse(raw);
+      if (released == null && timestamp != null) {
+        // Xtream providers use both seconds and milliseconds for timestamps.
+        released = DateTime.fromMillisecondsSinceEpoch(
+          raw.length <= 10 ? timestamp * 1000 : timestamp,
+          isUtc: true,
+        );
+      }
+      if (released != null && (latest == null || released.isAfter(latest))) {
+        latest = released;
+      }
+    }
+    return latest;
   }
 
   /// What there is to carry on with, of every kind at once and in one order of

@@ -15,6 +15,13 @@ void main() {
     username: 'user',
     password: 'pass',
   );
+  const series = Channel(
+    name: 'A Series',
+    url: 'https://example.com/series/12',
+    group: 'Comedy',
+    kind: MediaKind.series,
+    seriesId: '12',
+  );
   const catalogue = [
     Channel(name: 'World News', url: 'https://example.com/live/1.ts'),
     Channel(
@@ -23,13 +30,7 @@ void main() {
       group: 'Drama',
       kind: MediaKind.movie,
     ),
-    Channel(
-      name: 'A Series',
-      url: 'https://example.com/series/12',
-      group: 'Comedy',
-      kind: MediaKind.series,
-      seriesId: '12',
-    ),
+    series,
   ];
   const episodes = [
     Channel(
@@ -102,6 +103,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('A Series'), findsOneWidget);
     expect(find.text('A Film'), findsNothing);
+  });
+
+  testWidgets('Down at the foot of the sidebar stays in the sidebar', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(IptvApp(library: store));
+    await openBrowser(tester);
+
+    final last = find.byKey(
+      const ValueKey('channel-https://example.com/live/1.ts'),
+    );
+    Focus.of(tester.element(last)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+
+    expect(Focus.of(tester.element(last)).hasPrimaryFocus, isTrue);
   });
 
   testWidgets('opening a series lists its episodes and plays one', (
@@ -591,6 +612,48 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(calls, 0);
+  });
+
+  testWidgets('refresh also discovers new episodes of watched series', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    const oldEpisode = Channel(
+      name: '1. Pilot',
+      url: 'https://example.com/series/10.mkv',
+      kind: MediaKind.movie,
+      metadata: {'episode': 'true', 'released': '2026-08-01'},
+    );
+    const newEpisode = Channel(
+      name: '2. New episode',
+      url: 'https://example.com/series/11.mkv',
+      kind: MediaKind.movie,
+      metadata: {'episode': 'true', 'released': '2026-09-01'},
+    );
+    await store.rememberSeriesEpisodes(series.url, const [oldEpisode]);
+    await store.markWatched(oldEpisode.url);
+    expect(store.inProgressSeries(), isEmpty);
+    var episodeRefreshes = 0;
+
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        catalogueRefresher: (_) async =>
+            const XtreamImport(channels: catalogue, sourceName: 'example.com'),
+        seriesLoader: (_, seriesId) async {
+          expect(seriesId, '12');
+          episodeRefreshes++;
+          return const [oldEpisode, newEpisode];
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('refresh-catalogue')));
+    await tester.pumpAndSettle();
+
+    expect(episodeRefreshes, 1);
+    expect(store.inProgressSeries().map((item) => item.url), [series.url]);
+    expect(store.seriesWatchCount(series.url), (1, 2));
   });
 
   testWidgets('a series without a stored login asks the user to sign in', (

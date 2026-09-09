@@ -21,7 +21,9 @@ class MediaCard extends StatefulWidget {
     this.onMenu,
     this.onLeftEdge,
     this.onRightEdge,
+    this.onArrowDown,
     this.subtitle,
+    this.watchLabel,
     this.watched = false,
     this.progress = 0,
     this.autofocus = false,
@@ -53,9 +55,17 @@ class MediaCard extends StatefulWidget {
   /// down to the row below, which is not what right means.
   final VoidCallback? onRightEdge;
 
+  /// Supplied to every card in the final home-screen row, where Down should
+  /// stop instead of escaping into the catalogue sidebar beside the rows.
+  final VoidCallback? onArrowDown;
+
   /// Written under the name in place of the category — the series an episode
   /// came out of, or what a title was recommended from.
   final String? subtitle;
+
+  /// Series progress shown beside the rating in the card's status row. Kept
+  /// out of [subtitle] so the genre/category beneath the title is not lost.
+  final String? watchLabel;
 
   final bool watched;
   final double progress;
@@ -133,7 +143,7 @@ class MediaCard extends StatefulWidget {
   static ({double width, double height, double scale}) sizeFor(
     double viewport,
   ) {
-    final scale = (viewport * 0.62 / height).clamp(0.45, 1.0);
+    final scale = (viewport * 0.62 / height).clamp(0.45, 1.0) * 0.8;
     return (width: width * scale, height: height * scale, scale: scale);
   }
 
@@ -142,6 +152,11 @@ class MediaCard extends StatefulWidget {
 }
 
 class _MediaCardState extends State<MediaCard> {
+  /// A focused card asks the outer home-screen viewport to reveal this much
+  /// above it as well. That space belongs to the row heading, so moving up a
+  /// row never leaves its title just beyond the top of the screen.
+  static const _rowHeadingRevealExtent = 36.0;
+
   bool _focused = false;
   bool _hovering = false;
 
@@ -155,7 +170,17 @@ class _MediaCardState extends State<MediaCard> {
     // screen the moment it took the focus.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.findRenderObject()?.showOnScreen(
+      final renderObject = context.findRenderObject();
+      final bounds = renderObject?.paintBounds;
+      renderObject?.showOnScreen(
+        rect: bounds == null
+            ? null
+            : Rect.fromLTRB(
+                bounds.left,
+                bounds.top - _rowHeadingRevealExtent,
+                bounds.right,
+                bounds.bottom,
+              ),
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOut,
       );
@@ -191,6 +216,10 @@ class _MediaCardState extends State<MediaCard> {
     }
     if (key == LogicalKeyboardKey.arrowRight && widget.onRightEdge != null) {
       widget.onRightEdge!();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown && widget.onArrowDown != null) {
+      widget.onArrowDown!();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -368,20 +397,20 @@ class _MediaCardState extends State<MediaCard> {
                             color: colors.primary,
                           ),
                         ),
-                        SizedBox(width: 12 * widget.scale),
                       ],
-                      // A series opens an episode list rather than playing, so
-                      // the card says which kind of thing it is.
-                      if (channel.kind != MediaKind.live)
-                        Icon(
-                          channel.kind == MediaKind.series
-                              ? Icons.video_library_rounded
-                              : Icons.movie_rounded,
-                          size: 18 * widget.scale,
-                          color: Colors.white54,
+                      if (widget.watchLabel case final label?) ...[
+                        if (rating != null) SizedBox(width: 12 * widget.scale),
+                        Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 16 * widget.scale,
+                            color: Colors.white60,
+                          ),
                         ),
+                      ],
                       if (widget.watched) ...[
-                        SizedBox(width: 12 * widget.scale),
+                        if (rating != null || widget.watchLabel != null)
+                          SizedBox(width: 12 * widget.scale),
                         Icon(
                           Icons.check_circle_rounded,
                           size: 18 * widget.scale,

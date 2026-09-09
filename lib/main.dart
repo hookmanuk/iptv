@@ -634,6 +634,7 @@ class _HomeScreenState extends State<HomeScreen> {
           account: account,
         ),
       );
+      await _refreshSeriesWithProgress(account, result.channels);
       _reloadRecommendations();
       if (!automatic && mounted) {
         _message('Catalogue refreshed: ${result.channels.length} items.');
@@ -649,6 +650,43 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } finally {
       if (mounted) setState(() => _refreshing = false);
+    }
+  }
+
+  /// Refreshes episode lists already tied to watch progress. The main
+  /// catalogue only says that a series exists; its episode endpoint is what
+  /// reveals a newly released episode and its air date. Fully watched series
+  /// are included, since a new episode makes them in-progress again.
+  Future<void> _refreshSeriesWithProgress(
+    XtreamAccount account,
+    List<Channel> channels,
+  ) async {
+    final seriesByUrl = {
+      for (final channel in channels)
+        if (channel.kind == MediaKind.series) channel.url: channel,
+    };
+    final pending = [
+      for (final url in widget.library.seriesUrlsWithProgress)
+        if (seriesByUrl[url]?.seriesId != null) seriesByUrl[url]!,
+    ];
+    final load = widget.seriesLoader ?? _loadSeriesEpisodes;
+    // Keep provider traffic bounded while avoiding one slow series holding up
+    // every other one in a long-running library.
+    for (var offset = 0; offset < pending.length; offset += 4) {
+      final end = (offset + 4).clamp(0, pending.length);
+      await Future.wait(
+        pending.sublist(offset, end).map((series) async {
+          try {
+            final episodes = await load(account, series.seriesId!);
+            if (episodes.isNotEmpty) {
+              await widget.library.rememberSeriesEpisodes(series.url, episodes);
+            }
+          } catch (_) {
+            // A failed series endpoint must not discard the refreshed
+            // catalogue or the episode list already stored for that series.
+          }
+        }),
+      );
     }
   }
 
@@ -2231,6 +2269,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // Where the highlight lands when the home screen takes the focus: the
     // first row that has anything to open.
     final firstFilled = rows.indexWhere((row) => row.items.isNotEmpty);
+    final lastFilled = rows.lastIndexWhere((row) => row.items.isNotEmpty);
     return CustomScrollView(
       controller: _homeScroll,
       slivers: [
@@ -2252,6 +2291,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   !_browserOpen &&
                   _restoreHomeUrl == null,
               nothingToOpen: firstFilled < 0 && !_browserOpen,
+              stopDown: index == lastFilled,
             ),
           ),
         const SliverToBoxAdapter(child: SizedBox(height: 24)),
@@ -2490,6 +2530,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required int rowIndex,
     required bool autofocusFirst,
     required bool nothingToOpen,
+    required bool stopDown,
   }) => MediaRow(
     title: row.title,
     controller: _rowScroll(row.title),
@@ -2511,6 +2552,7 @@ class _HomeScreenState extends State<HomeScreen> {
               rowKey: row.title,
               scale: card.scale,
               autofocus: autofocusFirst,
+              stopDown: stopDown,
             )
           : _mediaCard(
               row,
@@ -2518,6 +2560,7 @@ class _HomeScreenState extends State<HomeScreen> {
               rowIndex: rowIndex,
               scale: card.scale,
               autofocus: autofocusFirst,
+              stopDown: stopDown,
             ),
     ),
     // Nothing starred at all: the row says what favourites are for, and
@@ -2541,6 +2584,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required String rowKey,
     required double scale,
     required bool autofocus,
+    required bool stopDown,
   }) {
     final channel = favorites[index];
     return MediaCard(
@@ -2559,6 +2603,7 @@ class _HomeScreenState extends State<HomeScreen> {
       onRightEdge: index == favorites.length - 1
           ? _rowBounce(rowKey).bounce
           : null,
+      onArrowDown: stopDown ? () {} : null,
       onMoveBy: (delta) => _moveFavorite(index, index + delta),
       onPlay: () => _openFromHome(channel, row: rowIndex, rowKey: rowKey),
       onMenu: () => _showItemMenu(channel, canReorder: true),
@@ -2571,6 +2616,7 @@ class _HomeScreenState extends State<HomeScreen> {
     required int rowIndex,
     required double scale,
     required bool autofocus,
+    required bool stopDown,
   }) {
     final library = widget.library;
     final channel = _scoredIn(row.items[index], row.scope);
@@ -2585,15 +2631,13 @@ class _HomeScreenState extends State<HomeScreen> {
       channel: channel,
       scale: scale,
       // An episode on its own says little: the series it came out of is what
-      // tells one "Episode 3" from another. A series says how far through it
-      // the viewer is, as it does in the favourites row. Why a title was
-      // recommended is left to the list it sits in, which the heading names.
-      subtitle:
-          series?.name ??
-          switch (library.seriesWatchCount(channel.url)) {
-            (final seen, final total) => '$seen/$total watched',
-            null => null,
-          },
+      // tells one "Episode 3" from another. A series keeps its genre here;
+      // how far through it is belongs with the rating in the status row.
+      subtitle: series?.name,
+      watchLabel: switch (library.seriesWatchCount(channel.url)) {
+        (final seen, final total) when seen > 0 => '$seen/$total watched',
+        _ => null,
+      },
       watched: library.isWatched(channel.url),
       progress: library.progressFor(channel.url)?.fraction ?? 0,
       autofocus: autofocus && index == 0,
@@ -2602,6 +2646,7 @@ class _HomeScreenState extends State<HomeScreen> {
       onRightEdge: index == row.items.length - 1
           ? _rowBounce(row.title).bounce
           : null,
+      onArrowDown: stopDown ? () {} : null,
       onPlay: () => _openFromHome(channel, row: rowIndex, rowKey: row.title),
       onMenu: () => _showItemMenu(
         channel,
@@ -3164,6 +3209,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onArrowUp: index == 0
                     ? () => _seriesBackFocus.requestFocus()
                     : null,
+                onArrowDown: index == episodes.length - 1 ? () {} : null,
                 onArrowRight: sideBySide && inBrowser
                     ? _leaveBrowserForHome
                     : null,
@@ -3502,6 +3548,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   canDismissRecommendation: _recommendedView,
                 ),
                 onArrowRight: sideBySide ? _leaveBrowserForHome : null,
+                // The catalogue is one focus region. At its foot Down stops
+                // here rather than escaping into the home-screen pane.
+                onArrowDown: index == visible.length - 1 ? () {} : null,
                 onHighlighted: (highlighted) {
                   if (!highlighted) return;
                   _browserReturnUrl = channel.url;

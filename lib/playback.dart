@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'channel.dart';
+import 'live_recovery.dart';
 import 'system_channel.dart';
 
 /// Commands and observable state shared by the fullscreen controls and the
@@ -207,6 +208,7 @@ class _AndroidPlaybackState extends State<Playback> {
     return at != null &&
         DateTime.now().difference(at) < const Duration(seconds: 8);
   }
+
   Timer? _graceTimer;
   String? _pendingError;
   String? _error;
@@ -216,6 +218,7 @@ class _AndroidPlaybackState extends State<Playback> {
   Duration _duration = Duration.zero;
   DateTime _lastReport = DateTime.fromMillisecondsSinceEpoch(0);
   int _openGeneration = 0;
+  late final LiveRecovery _recovery;
 
   /// Media3 draws nothing until its first frame, and a stream on a TV stick
   /// can take several seconds to reach one. Without this the screen is simply
@@ -233,11 +236,21 @@ class _AndroidPlaybackState extends State<Playback> {
       lockToLandscape: false,
       showNativeControls: false,
     );
+    _recovery = LiveRecovery(
+      play: _player.play,
+      reconnect: () async {
+        await _open(keepSubtitlesOff: _subtitlesFailed);
+        if (mounted) _recovery.stalled();
+      },
+    );
     _player.addActivityListener(_onActivity);
     _player.addControlListener(_onControl);
     _subscriptions.addAll([
       _player.positionStream.listen((position) {
         if (position > Duration.zero) _markStarted();
+        if (position != _position) {
+          _recovery.progress();
+        }
         _position = position;
         widget.controller?.reportPosition(_position, _duration);
         final now = DateTime.now();
@@ -287,8 +300,10 @@ class _AndroidPlaybackState extends State<Playback> {
       case PlayerActivityState.completed:
       case PlayerActivityState.stopped:
         widget.controller?.update(isPlaying: false);
+        if (_started) _recovery.stalled();
       case PlayerActivityState.buffering:
         _buffered = true;
+        if (_started) _recovery.stalled();
         _setLoading(true);
       case PlayerActivityState.loaded:
         if (_buffered) _markStarted();
@@ -364,7 +379,11 @@ class _AndroidPlaybackState extends State<Playback> {
   }
 
   void _reportError([String? message]) {
-    if (_started || !mounted) return;
+    if (!mounted) return;
+    if (_started) {
+      _recovery.stalled();
+      return;
+    }
     _pendingError =
         message ??
         'This stream could not be played. Check the source or try again.';
@@ -380,9 +399,18 @@ class _AndroidPlaybackState extends State<Playback> {
     }
   }
 
-  Future<void> _togglePlayback() => _player.activityState.isPlaying
-      ? _player.pause()
-      : _player.play();
+  Future<void> _togglePlayback() async {
+    if (_player.activityState.isPlaying) {
+      _recovery.stop();
+      await _player.pause();
+    } else {
+      if (widget.channel.kind == MediaKind.live) {
+        _recovery.start();
+        _recovery.stalled();
+      }
+      await _player.play();
+    }
+  }
 
   Future<void> _seekBy(Duration delta) => _seekTo(_position + delta);
 
@@ -465,8 +493,13 @@ class _AndroidPlaybackState extends State<Playback> {
   /// screen asked for, which is how a stream taken down by its own captions is
   /// put back; [keepSubtitlesOff] keeps the failed track from being offered
   /// again for the rest of it.
-  Future<void> _open({Duration? resumeAt, bool keepSubtitlesOff = false}) async {
+  Future<void> _open({
+    Duration? resumeAt,
+    bool keepSubtitlesOff = false,
+  }) async {
     final generation = ++_openGeneration;
+    _recovery.stop();
+    if (widget.channel.kind == MediaKind.live) _recovery.start();
     _graceTimer?.cancel();
     _graceTimer = null;
     _started = false;
@@ -511,6 +544,7 @@ class _AndroidPlaybackState extends State<Playback> {
     // The menus are drawn at whatever rate the display prefers.
     unawaited(SystemChannel.clearFrameRate());
     _graceTimer?.cancel();
+    _recovery.stop();
     _openGeneration++;
     widget.controller?.unbind();
     _player.removeActivityListener(_onActivity);
@@ -612,22 +646,31 @@ class _PlaybackState extends State<Playback> {
   /// Whether the English audio track has already been chosen for this stream.
   bool _audioChosen = false;
   int _openGeneration = 0;
+  late final LiveRecovery _recovery;
 
   @override
   void initState() {
     super.initState();
     _player = Player();
     _controller = VideoController(_player);
+    _recovery = LiveRecovery(
+      play: _player.play,
+      reconnect: () async {
+        await _open();
+        if (mounted) _recovery.stalled();
+      },
+    );
     widget.controller?.bind(
-      togglePlayback: _player.playOrPause,
+      togglePlayback: _togglePlayback,
       seekBy: _seekBy,
       seekTo: _seekTo,
       toggleSubtitles: _toggleSubtitles,
     );
     _subscriptions.addAll([
-      _player.stream.playing.listen(
-        (playing) => widget.controller?.update(isPlaying: playing),
-      ),
+      _player.stream.playing.listen((playing) {
+        widget.controller?.update(isPlaying: playing);
+        if (!playing && _started) _recovery.stalled();
+      }),
       _player.stream.tracks.listen((tracks) {
         final available = tracks.subtitle
             .where((track) => track.id != 'auto' && track.id != 'no')
@@ -643,6 +686,9 @@ class _PlaybackState extends State<Playback> {
       _player.stream.error.listen((_) => _reportError()),
       _player.stream.position.listen((position) {
         if (position > Duration.zero) _markStarted();
+        if (position != _position) {
+          _recovery.progress();
+        }
         _position = position;
         widget.controller?.reportPosition(_position, _duration);
         final now = DateTime.now();
@@ -669,6 +715,7 @@ class _PlaybackState extends State<Playback> {
       _player.stream.buffering.listen((buffering) {
         if (buffering) {
           _buffered = true;
+          if (_started) _recovery.stalled();
         } else if (_buffered) {
           _markStarted();
         }
@@ -683,7 +730,7 @@ class _PlaybackState extends State<Playback> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.unbind();
       widget.controller?.bind(
-        togglePlayback: _player.playOrPause,
+        togglePlayback: _togglePlayback,
         seekBy: _seekBy,
         seekTo: _seekTo,
         toggleSubtitles: _toggleSubtitles,
@@ -737,7 +784,11 @@ class _PlaybackState extends State<Playback> {
   /// Records a failure without showing it yet. Only if the grace period ends
   /// with nothing playing is it treated as a genuine failure.
   void _reportError([String? message]) {
-    if (_started || !mounted) return;
+    if (!mounted) return;
+    if (_started) {
+      _recovery.stalled();
+      return;
+    }
     _pendingError =
         message ??
         'This stream could not be played. Check the source or try again.';
@@ -750,6 +801,19 @@ class _PlaybackState extends State<Playback> {
   void _publishProgress() {
     if (_duration > Duration.zero && _position > Duration.zero) {
       widget.onProgress?.call(_position, _duration);
+    }
+  }
+
+  Future<void> _togglePlayback() async {
+    if (_player.state.playing) {
+      _recovery.stop();
+      await _player.pause();
+    } else {
+      if (widget.channel.kind == MediaKind.live) {
+        _recovery.start();
+        _recovery.stalled();
+      }
+      await _player.play();
     }
   }
 
@@ -805,6 +869,8 @@ class _PlaybackState extends State<Playback> {
 
   Future<void> _open() async {
     final generation = ++_openGeneration;
+    _recovery.stop();
+    if (widget.channel.kind == MediaKind.live) _recovery.start();
     _graceTimer?.cancel();
     _graceTimer = null;
     _started = false;
@@ -846,6 +912,7 @@ class _PlaybackState extends State<Playback> {
     // The menus are drawn at whatever rate the display prefers.
     unawaited(SystemChannel.clearFrameRate());
     _graceTimer?.cancel();
+    _recovery.stop();
     _openGeneration++;
     widget.controller?.unbind();
     for (final subscription in _subscriptions) {
@@ -861,8 +928,16 @@ class _PlaybackState extends State<Playback> {
     child: Stack(
       fit: StackFit.expand,
       children: [
-        // Video shows its own buffering indicator while a stream opens.
-        Video(controller: _controller),
+        // All play/pause input goes through our controller so recovery knows
+        // when the viewer intentionally paused.
+        Video(controller: _controller, controls: NoVideoControls),
+        StreamBuilder<bool>(
+          stream: _player.stream.buffering,
+          initialData: _player.state.buffering,
+          builder: (context, snapshot) => snapshot.data == true
+              ? const IgnorePointer(child: _OpeningIndicator())
+              : const SizedBox.shrink(),
+        ),
         if (_error != null)
           ColoredBox(
             color: const Color(0xE610151D),

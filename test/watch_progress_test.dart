@@ -651,6 +651,58 @@ void main() {
       ]);
     });
 
+    test('puts the series with the newest episode release first', () async {
+      final store = await makeLibrary();
+      const firstSeries = Channel(
+        name: 'First Series',
+        url: 'https://example.com/series/21',
+        kind: MediaKind.series,
+        seriesId: '21',
+      );
+      const secondSeries = Channel(
+        name: 'Second Series',
+        url: 'https://example.com/series/22',
+        kind: MediaKind.series,
+        seriesId: '22',
+      );
+      await store.replace(const [firstSeries, secondSeries], 'Test');
+
+      Channel episode(String seriesId, int number, String released) => Channel(
+        name: 'Episode $number',
+        url: 'https://example.com/series/$seriesId/$number.mkv',
+        kind: MediaKind.movie,
+        metadata: {'episode': 'true', 'released': released},
+      );
+
+      final firstEpisodes = [
+        episode('21', 1, '2026-01-01'),
+        episode('21', 2, '2026-01-08'),
+      ];
+      final secondEpisodes = [
+        episode('22', 1, '2026-02-01'),
+        episode('22', 2, '2026-02-08'),
+      ];
+      await store.rememberSeriesEpisodes(firstSeries.url, firstEpisodes);
+      await store.rememberSeriesEpisodes(secondSeries.url, secondEpisodes);
+      await store.markWatched(secondEpisodes.first.url);
+      // First Series was watched more recently, but Second Series has the
+      // newer episode and therefore leads the TV queue.
+      await store.markWatched(firstEpisodes.first.url);
+      expect(store.inProgressSeries().map((item) => item.url), [
+        secondSeries.url,
+        firstSeries.url,
+      ]);
+
+      await store.rememberSeriesEpisodes(firstSeries.url, [
+        ...firstEpisodes,
+        episode('21', 3, '2026-03-01'),
+      ]);
+      expect(store.inProgressSeries().map((item) => item.url), [
+        firstSeries.url,
+        secondSeries.url,
+      ]);
+    });
+
     testWidgets('the category lists a part-watched series, not its episodes', (
       tester,
     ) async {

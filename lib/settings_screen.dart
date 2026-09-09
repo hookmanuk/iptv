@@ -335,7 +335,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       };
       _message = switch (outcome) {
         InstallOutcome.started =>
-          'Confirm the install when the system asks.',
+          'Confirm the install when the system asks. If it doesnt ask then try the update again... second time is the charm!',
         InstallOutcome.permissionNeeded =>
           'Allow IPTV to install unknown apps on the settings screen that has '
               'just opened. The install carries on by itself when you come '

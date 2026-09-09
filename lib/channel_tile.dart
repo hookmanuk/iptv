@@ -47,6 +47,7 @@ class ChannelTile extends StatefulWidget {
     this.onHighlighted,
     this.onHover,
     this.onArrowUp,
+    this.onArrowDown,
     this.onArrowRight,
     this.progress = 0,
     this.watched = false,
@@ -75,6 +76,7 @@ class ChannelTile extends StatefulWidget {
   final ValueChanged<bool>? onHighlighted;
   final ValueChanged<bool>? onHover;
   final VoidCallback? onArrowUp;
+  final VoidCallback? onArrowDown;
 
   /// Right from a row leads out of the list. Supplied only where there is
   /// something to the right of it to reach.
@@ -150,6 +152,11 @@ class _ChannelTileState extends State<ChannelTile> {
     if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
         widget.onArrowUp != null) {
       widget.onArrowUp!();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+        widget.onArrowDown != null) {
+      widget.onArrowDown!();
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
