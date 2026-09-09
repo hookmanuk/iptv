@@ -24,6 +24,12 @@ void main() {
     Channel(name: 'World News', url: 'https://example.com/live/1.ts'),
     series,
   ];
+  /// The row in the list, rather than any text that matches it: the pane
+  /// beside the browser shows the highlighted item's name and plot as well.
+  final seriesRow = find.byKey(const ValueKey('channel-${'https://example.com/series/12'}'));
+  Finder episodeRow(int number) =>
+      find.byKey(ValueKey('channel-https://example.com/series/1$number.mkv'));
+
   List<Channel> episodes(int count) => [
     for (var i = 1; i <= count; i++)
       Channel(
@@ -184,9 +190,9 @@ void main() {
   ) async {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
-    expect(find.text('Episode 1'), findsOneWidget);
+    expect(episodeRow(1), findsOneWidget);
 
     await tester.tap(find.byTooltip('Add series to favourites').first);
     await tester.pumpAndSettle();
@@ -202,7 +208,7 @@ void main() {
     await store.markWatched(list[0].url);
     await store.recordProgress(list[1].url, const Duration(minutes: 30), hour);
     await pumpAndOpenSeries(tester, store);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     // Episode 2 is part-watched, so it is offered again rather than skipped.
@@ -213,10 +219,59 @@ void main() {
     expect(Focus.of(tester.element(resumed)).hasPrimaryFocus, isTrue);
   });
 
+  testWidgets('an episode description is kept back until it is asked for', (
+    tester,
+  ) async {
+    const spoiler = 'Someone dies at the end.';
+    const withPlot = Channel(
+      name: 'Episode 1',
+      url: 'https://example.com/series/11.mkv',
+      group: 'Season 1',
+      kind: MediaKind.movie,
+      metadata: {'episode': 'true', 'plot': spoiler},
+    );
+    final store = await makeLibrary();
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(library: store, seriesLoader: (_, _) async => const [withPlot]),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Series'));
+    await tester.pumpAndSettle();
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+
+    Future<void> openInfo() async {
+      Focus.of(tester.element(episodeRow(1))).requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Episode info'));
+      await tester.pumpAndSettle();
+    }
+
+    await openInfo();
+    // An episode's own description gives away the episode being watched.
+    expect(find.text(spoiler), findsNothing);
+    expect(find.textContaining('descriptions are hidden'), findsWidgets);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+
+    await store.setShowEpisodePlots(true);
+    await tester.pumpAndSettle();
+    await openInfo();
+    expect(find.text(spoiler), findsWidgets);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('an episode menu marks it watched and unwatched', (tester) async {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     final first = find.byKey(
@@ -253,7 +308,7 @@ void main() {
       await store.markWatched(list[i].url);
     }
     await pumpAndOpenSeries(tester, store, count: 30);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     final target = find.byKey(ValueKey('channel-${list[19].url}'));
@@ -269,9 +324,9 @@ void main() {
   ) async {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store, stubPlayer: true);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Episode 1'));
+    await tester.tap(episodeRow(1));
     await tester.pumpAndSettle();
 
     // The star in the player acts on the series, not the single episode.
@@ -304,7 +359,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Movies'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A Film'));
+    await tester.tap(
+      find.byKey(const ValueKey('channel-https://example.com/movie/7.mkv')),
+    );
     await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('Add to favourites'));
@@ -319,9 +376,9 @@ void main() {
   ) async {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store, stubPlayer: true);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Episode 1'));
+    await tester.tap(episodeRow(1));
     await tester.pumpAndSettle();
 
     double opacity() =>
@@ -366,9 +423,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Series'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Episode 1'));
+    await tester.tap(episodeRow(1));
     await tester.pumpAndSettle();
 
     expect(started, const Duration(minutes: 20));
@@ -381,7 +438,7 @@ void main() {
   ) async {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store, count: 6);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     final list = episodes(6);
@@ -406,7 +463,7 @@ void main() {
   ) async {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     Focus.of(
@@ -424,7 +481,7 @@ void main() {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store, count: 6);
     // Opening the series is what teaches the app which episodes it has.
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     final list = episodes(6);
@@ -475,9 +532,11 @@ void main() {
     await tester.tap(find.text('Series info'));
     await tester.pumpAndSettle();
 
-    expect(find.text('A restaurant drama.'), findsOneWidget);
-    expect(find.textContaining('Comedy Drama'), findsOneWidget);
-    expect(find.textContaining('2022-06-23'), findsOneWidget);
+    Finder inDialog(Finder matching) =>
+        find.descendant(of: find.byType(AlertDialog), matching: matching);
+    expect(inDialog(find.text('A restaurant drama.')), findsOneWidget);
+    expect(inDialog(find.textContaining('Comedy Drama')), findsOneWidget);
+    expect(inDialog(find.textContaining('2022-06-23')), findsOneWidget);
     // Local facts show even without the provider.
     expect(find.textContaining('Series'), findsWidgets);
     await tester.tap(find.text('Close'));
@@ -599,9 +658,9 @@ void main() {
   ) async {
     final store = await makeLibrary();
     await pumpAndOpenSeries(tester, store, stubPlayer: true);
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Episode 2'));
+    await tester.tap(episodeRow(2));
     await tester.pumpAndSettle();
 
     // The controls have faded, which used to spend the first Back on bringing
@@ -614,7 +673,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Back in the episode list, on the episode that was just playing.
-    expect(find.text('Episode 1'), findsOneWidget);
+    expect(episodeRow(1), findsOneWidget);
     final played = find.byKey(
       const ValueKey('channel-https://example.com/series/12.mkv'),
     );
@@ -624,7 +683,7 @@ void main() {
     // not to the list behind it.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('Episode 1'), findsOneWidget);
+    expect(episodeRow(1), findsOneWidget);
   });
 
   testWidgets(
@@ -647,7 +706,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Episode 2'), findsOneWidget);
+      expect(episodeRow(2), findsOneWidget);
       expect(find.text('Next up'), findsOneWidget);
       final resumed = find.byKey(
         const ValueKey('channel-https://example.com/series/12.mkv'),

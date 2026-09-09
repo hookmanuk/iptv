@@ -236,7 +236,13 @@ class _HomeScreenState extends State<HomeScreen> {
   double? _seriesReturnOffset;
   double? _playerBrowserOffset;
   double? _playerEpisodeOffset;
+
+  /// The item whose details fill the pane beside the browser. Moving through a
+  /// list is a stream of highlights, so it settles rather than following each
+  /// one: a rebuild and a request to the provider are worth only a pause.
   Channel? _preview;
+  Timer? _previewTimer;
+  static const _previewDelay = Duration(milliseconds: 300);
 
   /// Fullscreen playback: where to pick up, and the fading controls.
   Duration? _resumeAt;
@@ -321,6 +327,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _browserReturnFocus.dispose();
     _episodeReturnFocus.dispose();
     _controlsTimer?.cancel();
+    _previewTimer?.cancel();
     _playerFocus.dispose();
     _playerCloseFocus.dispose();
     _playbackController.dispose();
@@ -362,7 +369,11 @@ class _HomeScreenState extends State<HomeScreen> {
         _endReorder();
         _markBrowserRestore();
       }
-      if (!open) _closeSeries();
+      if (!open) {
+        _closeSeries();
+        _previewTimer?.cancel();
+        _preview = null;
+      }
     });
     // The newly shown region has to build before it can take focus.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -372,6 +383,29 @@ class _HomeScreenState extends State<HomeScreen> {
       } else {
         _focusRegion(_homeRegion, _homeLastFocus);
       }
+    });
+  }
+
+  /// Shows [channel] in the pane beside the browser once the viewer stays on
+  /// it. Null puts the favourites back, which is what a live channel — with no
+  /// details worth showing — does.
+  void _previewChannel(Channel? channel) {
+    _previewTimer?.cancel();
+    if (_preview?.url == channel?.url) return;
+    _previewTimer = Timer(_previewDelay, () {
+      if (mounted) setState(() => _preview = channel);
+    });
+  }
+
+  /// Right from a row leaves the list for the favourites, which also puts the
+  /// pane back to the grid rather than the highlighted item's details. It
+  /// lands on the first favourite rather than wherever the viewer last was,
+  /// since crossing from the list is a fresh start on the grid.
+  void _leaveBrowserForHome() {
+    _previewTimer?.cancel();
+    if (_preview != null) setState(() => _preview = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _focusRegion(_homeRegion, null);
     });
   }
 
@@ -513,6 +547,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     chosen?.call();
   }
+
+  /// What to show beside the browser for [channel]: a live channel has no
+  /// details worth a pane, so the favourites stay where they are.
+  static Channel? _details(Channel channel) =>
+      channel.kind == MediaKind.live ? null : channel;
 
   /// Where [channel] sits in the open series, or -1 when it is not an episode
   /// of it.
@@ -1282,9 +1321,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       Expanded(
                         child: LayoutBuilder(
                           builder: (context, constraints) {
+                            final sideBySide = constraints.maxWidth >= 900;
                             final browser = Focus(
                               focusNode: _browserRegion,
-                              child: _channelBrowser(),
+                              child: _channelBrowser(sideBySide: sideBySide),
                             );
                             if (widget.library.channels.isEmpty) {
                               return Focus(
@@ -1292,7 +1332,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 child: _emptyLibrary(),
                               );
                             }
-                            if (constraints.maxWidth >= 900) {
+                            if (sideBySide) {
                               return Row(
                                 children: [
                                   if (_browserOpen) ...[
@@ -1605,7 +1645,7 @@ class _HomeScreenState extends State<HomeScreen> {
   };
 
   /// The episodes of one series, drilled into from the Series catalogue.
-  Widget _seriesBrowser(Channel series) {
+  Widget _seriesBrowser(Channel series, {required bool sideBySide}) {
     final episodes = _episodes;
     return CustomScrollView(
       controller: _episodeScroll,
@@ -1717,13 +1757,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 onArrowUp: index == 0
                     ? () => _seriesBackFocus.requestFocus()
                     : null,
+                onArrowRight: sideBySide ? _leaveBrowserForHome : null,
                 onHighlighted: (highlighted) {
-                  if (highlighted) _episodeReturnUrl = episode.url;
+                  if (!highlighted) return;
+                  _episodeReturnUrl = episode.url;
+                  if (sideBySide) _previewChannel(episode);
                 },
                 onHover: (hovering) {
-                  if (hovering && _preview?.url != episode.url) {
-                    setState(() => _preview = episode);
-                  }
+                  if (hovering) _previewChannel(episode);
                 },
                 watched: widget.library.isWatched(episode.url),
                 progress: progress?.fraction ?? 0,
@@ -1741,9 +1782,9 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _channelBrowser() {
+  Widget _channelBrowser({bool sideBySide = false}) {
     final series = _series;
-    if (series != null) return _seriesBrowser(series);
+    if (series != null) return _seriesBrowser(series, sideBySide: sideBySide);
     final library = widget.library;
     final groups =
         library
@@ -1915,16 +1956,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 onToggleFavorite: () =>
                     _persist(library.toggleFavorite(channel)),
                 onMenu: () => _showItemMenu(channel),
+                onArrowRight: sideBySide ? _leaveBrowserForHome : null,
                 onHighlighted: (highlighted) {
                   if (!highlighted) return;
                   _browserReturnUrl = channel.url;
+                  if (sideBySide) _previewChannel(_details(channel));
                 },
                 onHover: (hovering) {
-                  if (channel.kind != MediaKind.live &&
-                      hovering &&
-                      _preview?.url != channel.url) {
-                    setState(() => _preview = channel);
-                  }
+                  if (hovering) _previewChannel(_details(channel));
                 },
                 focusNode: _restoreBrowserUrl == channel.url
                     ? _browserReturnFocus

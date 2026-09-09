@@ -42,6 +42,8 @@ The full catalogue — with search and the category filter — opens with the ap
 
 Leaving the catalogue — into the player, into a series, or by hiding it — and coming back returns to the same row and the same scroll position. Starring a row never moves the selection off it.
 
+On a window wide enough to show both, staying on a film, series or episode fills the pane beside the list with its details — the same panel the **Info** menu opens — in place of the favourites grid. It waits a moment before following, so running down a list with a remote does not ask the provider about every row on the way past. Live channels have no details worth a pane and leave the grid where it is, and Right steps out of the list to the favourites — the grid comes back and the first favourite takes the highlight, since crossing over is a fresh start on it.
+
 Inside it, **Live · Movies · Series** replace the old All/Favourites chips and pick which catalogue to browse; favourites have their own home screen, so the chips are no longer needed. Search and the category filter apply to whichever catalogue is showing. Movies and series come from an Xtream login — an M3U playlist only fills the Live list. Movies are ordered newest-first, using the date each reached the provider's catalogue.
 
 Every tile has a menu — the remote's menu button, a long press, or a right-click — offering **Reorder favourites**, removing the favourite, marking a film watched or unwatched, and **Info**.
@@ -95,7 +97,7 @@ Each episode row shows a progress bar, and finished ones a tick. An episode's me
 
 ### Info
 
-**Info** on any tile or row opens what the app knows — type, category, and how far through you are — then fills in the provider's own description: plot, year, genre, runtime, rating, director and cast, with the poster where one is supplied. It comes from `get_vod_info` for a film and `get_series_info` for a series, fetched only when the dialog opens. On an episode, Info describes the series it belongs to. A provider that supplies nothing says so rather than showing an empty panel.
+**Info** on any tile or row opens what the app knows — type, category, and how far through you are — then fills in the provider's own description: plot, year, genre, runtime, rating, director and cast, with the poster where one is supplied. An **episode's** own description is kept back, wherever it would appear, because it gives away what happens in the episode about to be watched; **Show episode descriptions** in Settings turns them on. It comes from `get_vod_info` for a film and `get_series_info` for a series, fetched only when the dialog opens. On an episode, Info describes the series it belongs to. A provider that supplies nothing says so rather than showing an empty panel.
 
 ### The player
 

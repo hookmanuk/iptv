@@ -55,6 +55,10 @@ void main() {
     return store;
   }
 
+  /// The series' own row, rather than any text that matches its name: the
+  /// pane beside the browser shows the highlighted item's name as well.
+  final seriesRow = find.byKey(const ValueKey('channel-${'https://example.com/series/12'}'));
+
   Future<void> openBrowser(WidgetTester tester) async {
     await tester.tap(find.byKey(const Key('browser-toggle')));
     await tester.pumpAndSettle();
@@ -103,7 +107,7 @@ void main() {
     await tester.tap(find.text('Series'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
     expect(requested, ['12']);
     expect(find.text('1. Pilot'), findsOneWidget);
@@ -115,7 +119,7 @@ void main() {
     expect(find.text('1. Pilot'), findsNothing);
     expect(find.text('A Series'), findsOneWidget);
 
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
     await tester.tap(find.text('1. Pilot'));
     await tester.pump();
@@ -139,7 +143,7 @@ void main() {
     await openBrowser(tester);
     await tester.tap(find.text('Series'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     final first = find.byKey(
@@ -177,6 +181,74 @@ void main() {
     expect(find.text('A Series'), findsOneWidget);
     expect(find.text('1. Pilot'), findsNothing);
     expect(find.byKey(const Key('browser-hide')), findsOneWidget);
+  });
+
+  testWidgets('the pane beside the browser follows the highlighted item', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    await store.toggleFavorite(catalogue[1]);
+    await store.toggleFavorite(catalogue[0]);
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        infoLoader: (_, channel) async =>
+            MediaInfo(plot: 'All about ${channel.name}.'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Leave the second favourite as the one last used, to show that crossing
+    // back from the list lands on the first rather than on that.
+    final favorites = [
+      find.byKey(const ValueKey('favorite-https://example.com/movie/7.mkv')),
+      find.byKey(const ValueKey('favorite-https://example.com/live/1.ts')),
+    ];
+    Focus.of(tester.element(favorites[1])).requestFocus();
+    await tester.pumpAndSettle();
+    await openBrowser(tester);
+
+    // The browser opens on Live, which has no details worth a pane.
+    expect(find.text('FAVOURITES'), findsOneWidget);
+
+    await tester.tap(find.text('Movies'));
+    // The pane waits for the viewer to stay on a row rather than following
+    // every press as they move through the list.
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    expect(find.text('MOVIE INFO'), findsOneWidget);
+    expect(find.text('All about A Film.'), findsOneWidget);
+    expect(find.text('FAVOURITES'), findsNothing);
+
+    // Right leaves the list for the favourites, which brings the grid back.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(find.text('FAVOURITES'), findsOneWidget);
+    expect(find.text('MOVIE INFO'), findsNothing);
+    expect(Focus.of(tester.element(favorites.first)).hasPrimaryFocus, isTrue);
+  });
+
+  testWidgets('a live channel leaves the favourites in place', (tester) async {
+    final store = await libraryWith();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+    await openBrowser(tester);
+
+    Focus.of(
+      tester.element(
+        find.byKey(const ValueKey('channel-https://example.com/live/1.ts')),
+      ),
+    ).requestFocus();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+
+    // A live channel has no details worth a pane of their own.
+    expect(find.text('FAVOURITES'), findsOneWidget);
   });
 
   testWidgets('TMDB trending filters and ranks playable catalogue items', (
@@ -230,7 +302,7 @@ void main() {
     await openBrowser(tester);
     await tester.tap(find.text('Series'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Sign in with Xtream Codes'), findsOneWidget);
@@ -254,7 +326,7 @@ void main() {
     await openBrowser(tester);
     await tester.tap(find.text('Series'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('A Series'));
+    await tester.tap(seriesRow);
     await tester.pumpAndSettle();
 
     expect(find.text('The provider is unavailable.'), findsOneWidget);

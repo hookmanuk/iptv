@@ -176,6 +176,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     setState(() {});
   }
 
+  void _setShowEpisodePlots(bool value) {
+    unawaited(
+      widget.library.setShowEpisodePlots(value).catchError((Object _) {}),
+    );
+    setState(() {});
+  }
+
   void _cancel() {
     if (_stage != _Stage.downloading) return;
     setState(() => _cancelRequested = true);
@@ -299,6 +306,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _version.isEmpty ? 'Reading version...' : 'Version $_version',
               key: const Key('app-version'),
               style: const TextStyle(color: Colors.white70),
+            ),
+            SwitchListTile(
+              key: const Key('show-episode-plots'),
+              contentPadding: EdgeInsets.zero,
+              value: widget.library.showEpisodePlots,
+              onChanged: _setShowEpisodePlots,
+              title: const Text('Show episode descriptions'),
+              subtitle: const Text(
+                'They often give away what happens in the episode.',
+                style: TextStyle(height: 1.4),
+              ),
             ),
             const Divider(height: 24),
             SwitchListTile(

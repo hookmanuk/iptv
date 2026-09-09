@@ -28,6 +28,21 @@ class MediaInfoDialog extends StatefulWidget {
   State<MediaInfoDialog> createState() => _MediaInfoDialogState();
 }
 
+/// An episode's description gives away what happens in the very thing about
+/// to be watched, so it is kept back unless the viewer asked for it.
+bool _plotHidden(Channel channel, Library library, {required bool isEpisode}) =>
+    (isEpisode || channel.metadata['episode'] == 'true') &&
+    !library.showEpisodePlots;
+
+/// Says why a description is missing, rather than leaving a gap.
+Widget _hiddenPlotNote() => const Padding(
+  padding: EdgeInsets.only(top: 18),
+  child: Text(
+    'Episode descriptions are hidden. Settings can turn them on.',
+    style: TextStyle(color: Colors.white38, height: 1.5),
+  ),
+);
+
 class _MediaInfoDialogState extends State<MediaInfoDialog> {
   MediaInfo? _info;
   String? _error;
@@ -168,7 +183,13 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
                     ],
                   ),
                 ),
-              if (info?.plot != null)
+              if (_plotHidden(
+                widget.channel,
+                widget.library,
+                isEpisode: widget.isEpisode,
+              ))
+                _hiddenPlotNote()
+              else if (info?.plot != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 18),
                   child: Text(info!.plot!, style: const TextStyle(height: 1.5)),
@@ -338,7 +359,13 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                               facts.join('  •  '),
                               style: const TextStyle(color: Colors.white70),
                             ),
-                          if (info?.plot != null) ...[
+                          if (_plotHidden(
+                            channel,
+                            widget.library,
+                            isEpisode: widget.isEpisode,
+                          ))
+                            _hiddenPlotNote()
+                          else if (info?.plot != null) ...[
                             const SizedBox(height: 18),
                             Text(
                               info!.plot!,

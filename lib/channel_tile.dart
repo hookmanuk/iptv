@@ -18,6 +18,7 @@ class ChannelTile extends StatefulWidget {
     this.onHighlighted,
     this.onHover,
     this.onArrowUp,
+    this.onArrowRight,
     this.progress = 0,
     this.watched = false,
     this.badge,
@@ -45,6 +46,10 @@ class ChannelTile extends StatefulWidget {
   final ValueChanged<bool>? onHover;
   final VoidCallback? onArrowUp;
 
+  /// Right from a row leads out of the list. Supplied only where there is
+  /// something to the right of it to reach.
+  final VoidCallback? onArrowRight;
+
   /// How far through this item the viewer got, 0 when unstarted.
   final double progress;
   final bool watched;
@@ -58,6 +63,17 @@ class ChannelTile extends StatefulWidget {
 
 class _ChannelTileState extends State<ChannelTile> {
   bool _focused = false;
+
+  @override
+  void didUpdateWidget(covariant ChannelTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The list reuses its rows as its contents change, so a focused row can
+    // become a different channel without any focus change to report — which
+    // is what switching between Live, Movies and Series does.
+    if (_focused && widget.channel.url != oldWidget.channel.url) {
+      widget.onHighlighted?.call(true);
+    }
+  }
 
   void _onFocusChange(bool focused) {
     if (_focused == focused) return;
@@ -84,6 +100,11 @@ class _ChannelTileState extends State<ChannelTile> {
     if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
         widget.onArrowUp != null) {
       widget.onArrowUp!();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
+        widget.onArrowRight != null) {
+      widget.onArrowRight!();
       return KeyEventResult.handled;
     }
     if (widget.onMenu == null) return KeyEventResult.ignored;

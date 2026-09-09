@@ -46,6 +46,8 @@ class Library extends ChangeNotifier {
   Library(this.preferences) {
     try {
       browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
+      showEpisodePlots =
+          preferences.getBool(_showEpisodePlotsKey) ?? false;
       final saved = preferences.getString('library.v1');
       if (saved != null) {
         final json = jsonDecode(saved) as Map<String, dynamic>;
@@ -111,6 +113,7 @@ class Library extends ChangeNotifier {
   /// tens of thousands of channels on every nudge of an arrow key.
   static const _favoritesKey = 'favorites.v1';
   static const _browserOnStartKey = 'settings.browserOnStart';
+  static const _showEpisodePlotsKey = 'settings.showEpisodePlots';
 
   /// Refresh rates chosen by hand, under their own key so that saving one
   /// does not rewrite the channel list.
@@ -138,6 +141,10 @@ class Library extends ChangeNotifier {
   /// Whether the channel browser opens with the app. On by default: choosing
   /// something to watch is what most sessions start with.
   bool browserOnStart = true;
+
+  /// Whether an episode's own description is shown. Off by default: it usually
+  /// gives away what happens in the episode about to be watched.
+  bool showEpisodePlots = false;
 
   /// The display refresh rate the viewer chose for a stream, in Hz. A channel
   /// judged once never has to be judged again.
@@ -326,6 +333,15 @@ class Library extends ChangeNotifier {
     browserOnStart = value;
     notifyListeners();
     if (!await preferences.setBool(_browserOnStartKey, value)) {
+      throw StateError('Could not save your settings.');
+    }
+  }
+
+  Future<void> setShowEpisodePlots(bool value) async {
+    if (showEpisodePlots == value) return;
+    showEpisodePlots = value;
+    notifyListeners();
+    if (!await preferences.setBool(_showEpisodePlotsKey, value)) {
       throw StateError('Could not save your settings.');
     }
   }
