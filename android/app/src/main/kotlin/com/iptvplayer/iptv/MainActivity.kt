@@ -220,16 +220,22 @@ class MainActivity : FlutterActivity() {
      * confirms the install, and must have allowed this app to install unknown
      * apps; nothing is installed silently.
      *
-     * Where that permission is missing, the setting that grants it is opened
-     * instead and this reports failure, so the viewer is told what to do
-     * rather than left watching nothing happen.
+     * Answers with what happened rather than a bare success flag:
+     *
+     *  - `started`    the installer is on screen.
+     *  - `permission` this app may not install packages yet, so the setting
+     *                 that grants it was opened instead. The caller retries
+     *                 when the viewer comes back, which is what used to cost
+     *                 them a second press of Update.
+     *  - `missing`    there is no package to install.
+     *  - `failed`     nothing on this device would open it.
      */
-    private fun installUpdate(path: String?): Boolean {
+    private fun installUpdate(path: String?): String {
         val file = if (path.isNullOrEmpty()) updateFile() else File(path)
-        if (!file.exists() || file.length() == 0L) return false
+        if (!file.exists() || file.length() == 0L) return "missing"
         if (!canInstallPackages()) {
             openInstallPermission()
-            return false
+            return "permission"
         }
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val install = Intent(Intent.ACTION_VIEW).apply {
@@ -241,7 +247,7 @@ class MainActivity : FlutterActivity() {
         }
         return try {
             startActivity(install)
-            true
+            "started"
         } catch (_: ActivityNotFoundException) {
             // Some television builds ship no viewer for a package, but still
             // answer the installer's own action.
@@ -256,12 +262,12 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                 )
-                true
+                "started"
             } catch (_: Throwable) {
-                false
+                "failed"
             }
         } catch (_: Throwable) {
-            false
+            "failed"
         }
     }
 

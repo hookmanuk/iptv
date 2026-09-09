@@ -12,11 +12,17 @@ import 'system_channel.dart';
 class PlaybackController extends ChangeNotifier {
   Future<void> Function()? _togglePlayback;
   Future<void> Function(Duration delta)? _seekBy;
+  Future<void> Function(Duration target)? _seekTo;
   Future<void> Function()? _toggleSubtitles;
 
   bool playing = true;
   bool subtitlesEnabled = false;
   bool hasSubtitles = false;
+
+  /// Where the stream has reached and how long it runs, for the bar over the
+  /// controls. A live stream reports no duration, and the bar stays away.
+  Duration position = Duration.zero;
+  Duration duration = Duration.zero;
 
   /// What the display was matched to, such as `50fps · 50Hz`, or null when
   /// nothing was changed. Shown in the controls so the match can be seen to
@@ -25,15 +31,23 @@ class PlaybackController extends ChangeNotifier {
 
   Future<void> playOrPause() => _togglePlayback?.call() ?? Future.value();
   Future<void> seekBy(Duration delta) => _seekBy?.call(delta) ?? Future.value();
+
+  /// Jumps to a point in the stream, which is what dragging the progress bar
+  /// asks for. A player binding no absolute seek is moved by the distance from
+  /// where it last said it was.
+  Future<void> seekTo(Duration target) =>
+      _seekTo?.call(target) ?? seekBy(target - position);
   Future<void> toggleSubtitles() => _toggleSubtitles?.call() ?? Future.value();
 
   void bind({
     required Future<void> Function() togglePlayback,
     required Future<void> Function(Duration delta) seekBy,
     required Future<void> Function() toggleSubtitles,
+    Future<void> Function(Duration target)? seekTo,
   }) {
     _togglePlayback = togglePlayback;
     _seekBy = seekBy;
+    _seekTo = seekTo;
     _toggleSubtitles = toggleSubtitles;
   }
 
@@ -52,6 +66,18 @@ class PlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The player's own position, as often as it produces one. Listeners are
+  /// only told when the clock over the controls would actually change, so a
+  /// position arriving several times a second does not rebuild them.
+  void reportPosition(Duration position, Duration duration) {
+    final changed =
+        position.inSeconds != this.position.inSeconds ||
+        duration != this.duration;
+    this.position = position;
+    this.duration = duration;
+    if (changed) notifyListeners();
+  }
+
   void reportDisplayMatch(String? summary) {
     if (displayMatch == summary) return;
     displayMatch = summary;
@@ -61,9 +87,48 @@ class PlaybackController extends ChangeNotifier {
   void unbind() {
     _togglePlayback = null;
     _seekBy = null;
+    _seekTo = null;
     _toggleSubtitles = null;
+    position = Duration.zero;
+    duration = Duration.zero;
   }
 }
+
+/// The English track among [tracks], or null where none of them names
+/// English. A provider labels the language anything from `eng` to `en-US`,
+/// and some fill in only the display name, so both are read.
+///
+/// A commentary, described or hearing-impaired track names English too, and
+/// none of them is what a viewer asking for English meant. They are still
+/// taken where English is on offer nowhere else, since one of them beats a
+/// language the viewer does not speak.
+T? preferredEnglishTrack<T>(
+  Iterable<T> tracks, {
+  required String Function(T track) language,
+  required String Function(T track) name,
+}) {
+  T? fallback;
+  for (final track in tracks) {
+    final code = language(track).trim().toLowerCase();
+    final label = name(track).trim().toLowerCase();
+    final english =
+        code == 'en' ||
+        code.startsWith('en-') ||
+        code.startsWith('en_') ||
+        code == 'eng' ||
+        label.contains('english');
+    if (!english) continue;
+    if (!_asideTrack.hasMatch(label)) return track;
+    fallback ??= track;
+  }
+  return fallback;
+}
+
+/// Labels for a track that carries something other than the film's own
+/// dialogue, or carries it in a form the viewer did not ask for.
+final _asideTrack = RegExp(
+  r'commentary|description|descriptive|described|narrat|sdh|hearing|forced',
+);
 
 class Playback extends StatefulWidget {
   const Playback({
@@ -125,6 +190,23 @@ class _AndroidPlaybackState extends State<Playback> {
   late final NativeVideoPlayerController _player;
   final _subscriptions = <StreamSubscription<Object?>>[];
   List<NativeVideoPlayerSubtitleTrack> _subtitleTracks = const [];
+
+  /// When captions were last switched on, and whether they took the stream
+  /// down when they were. A track the decoder cannot handle fails within a
+  /// moment of being selected.
+  DateTime? _subtitlesTurnedOnAt;
+  bool _subtitlesFailed = false;
+
+  /// Whether the English audio track has already been looked for. Media3
+  /// only lists the tracks once the stream is running, so this is done from
+  /// the first playing event rather than at load.
+  bool _audioChosen = false;
+
+  bool get _subtitlesJustTurnedOn {
+    final at = _subtitlesTurnedOnAt;
+    return at != null &&
+        DateTime.now().difference(at) < const Duration(seconds: 8);
+  }
   Timer? _graceTimer;
   String? _pendingError;
   String? _error;
@@ -157,13 +239,17 @@ class _AndroidPlaybackState extends State<Playback> {
       _player.positionStream.listen((position) {
         if (position > Duration.zero) _markStarted();
         _position = position;
+        widget.controller?.reportPosition(_position, _duration);
         final now = DateTime.now();
         if (now.difference(_lastReport) >= _reportEvery) {
           _lastReport = now;
           _publishProgress();
         }
       }),
-      _player.durationStream.listen((duration) => _duration = duration),
+      _player.durationStream.listen((duration) {
+        _duration = duration;
+        widget.controller?.reportPosition(_position, _duration);
+      }),
     ]);
     _bindController();
     unawaited(_open());
@@ -172,6 +258,7 @@ class _AndroidPlaybackState extends State<Playback> {
   void _bindController() => widget.controller?.bind(
     togglePlayback: _togglePlayback,
     seekBy: _seekBy,
+    seekTo: _seekTo,
     toggleSubtitles: _toggleSubtitles,
   );
 
@@ -195,6 +282,7 @@ class _AndroidPlaybackState extends State<Playback> {
         widget.controller?.update(isPlaying: true);
         _markStarted();
         _setLoading(false);
+        unawaited(_chooseAudioTrack());
       case PlayerActivityState.paused:
       case PlayerActivityState.completed:
       case PlayerActivityState.stopped:
@@ -206,6 +294,12 @@ class _AndroidPlaybackState extends State<Playback> {
         if (_buffered) _markStarted();
         unawaited(_refreshSubtitles());
       case PlayerActivityState.error:
+        // Captions switched on a moment ago are the likelier culprit than a
+        // stream that was playing happily until then.
+        if (_subtitlesJustTurnedOn) {
+          unawaited(_dropBrokenSubtitles());
+          return;
+        }
         _reportError(
           'This stream could not be played. Check the source or try again.',
         );
@@ -229,8 +323,10 @@ class _AndroidPlaybackState extends State<Playback> {
       if (!mounted) return;
       _subtitleTracks = tracks.where((track) => !track.isOff).toList();
       widget.controller?.update(
-        subtitlesAvailable: _subtitleTracks.isNotEmpty,
-        subtitlesOn: tracks.any((track) => track.isSelected && !track.isOff),
+        subtitlesAvailable: !_subtitlesFailed && _subtitleTracks.isNotEmpty,
+        subtitlesOn:
+            !_subtitlesFailed &&
+            tracks.any((track) => track.isSelected && !track.isOff),
       );
     } catch (_) {
       // Track discovery may race a live manifest refresh. A later player event
@@ -288,25 +384,88 @@ class _AndroidPlaybackState extends State<Playback> {
       ? _player.pause()
       : _player.play();
 
-  Future<void> _seekBy(Duration delta) async {
-    var target = _position + delta;
-    if (target < Duration.zero) target = Duration.zero;
-    if (_duration > Duration.zero && target > _duration) target = _duration;
-    await _player.seekTo(target);
+  Future<void> _seekBy(Duration delta) => _seekTo(_position + delta);
+
+  Future<void> _seekTo(Duration target) async {
+    var wanted = target;
+    if (wanted < Duration.zero) wanted = Duration.zero;
+    if (_duration > Duration.zero && wanted > _duration) wanted = _duration;
+    await _player.seekTo(wanted);
   }
 
   Future<void> _toggleSubtitles() async {
     await _refreshSubtitles();
     if (widget.controller?.subtitlesEnabled ?? false) {
+      _subtitlesTurnedOnAt = null;
       await _player.setSubtitleTrack(NativeVideoPlayerSubtitleTrack.off());
       widget.controller?.update(subtitlesOn: false);
-    } else if (_subtitleTracks.isNotEmpty) {
-      await _player.setSubtitleTrack(_subtitleTracks.first);
+      return;
+    }
+    if (_subtitleTracks.isEmpty || _subtitlesFailed) return;
+    final chosen =
+        preferredEnglishTrack(
+          _subtitleTracks,
+          language: (track) => track.language,
+          name: (track) => track.displayName,
+        ) ??
+        _subtitleTracks.first;
+    // A track the stream cannot actually decode takes the playback down with
+    // it, so the moment it was switched on is remembered: an error arriving
+    // now is the captions' doing, not the stream's.
+    _subtitlesTurnedOnAt = DateTime.now();
+    try {
+      await _player.setSubtitleTrack(chosen);
       widget.controller?.update(subtitlesOn: true);
+    } catch (_) {
+      _subtitlesTurnedOnAt = null;
+      unawaited(_dropBrokenSubtitles());
     }
   }
 
-  Future<void> _open() async {
+  /// Turns captions off after they took the picture with them, and picks the
+  /// stream up where it stopped. The button goes dead for the rest of the
+  /// stream rather than offering a track that has already failed once.
+  Future<void> _dropBrokenSubtitles() async {
+    if (_subtitlesFailed) return;
+    _subtitlesFailed = true;
+    _subtitlesTurnedOnAt = null;
+    final resumeAt = _position;
+    widget.controller?.update(subtitlesOn: false, subtitlesAvailable: false);
+    try {
+      await _player.setSubtitleTrack(NativeVideoPlayerSubtitleTrack.off());
+    } catch (_) {
+      // The player is already in trouble; reopening is what fixes it.
+    }
+    if (!mounted) return;
+    await _open(resumeAt: resumeAt, keepSubtitlesOff: true);
+  }
+
+  /// Chooses the English audio track, where the stream carries one and is not
+  /// already playing it. A provider that ships one dub per language otherwise
+  /// leaves whichever came first playing.
+  Future<void> _chooseAudioTrack() async {
+    if (_audioChosen) return;
+    _audioChosen = true;
+    try {
+      final tracks = await _player.getAvailableAudioTracks();
+      if (!mounted || tracks.length < 2) return;
+      final chosen = preferredEnglishTrack(
+        tracks,
+        language: (track) => track.language,
+        name: (track) => track.displayName,
+      );
+      if (chosen == null || chosen.isSelected) return;
+      await _player.setAudioTrack(chosen);
+    } catch (_) {
+      // Whatever the stream opened with keeps playing.
+    }
+  }
+
+  /// Opens the stream. [resumeAt] picks it up somewhere other than where the
+  /// screen asked for, which is how a stream taken down by its own captions is
+  /// put back; [keepSubtitlesOff] keeps the failed track from being offered
+  /// again for the rest of it.
+  Future<void> _open({Duration? resumeAt, bool keepSubtitlesOff = false}) async {
     final generation = ++_openGeneration;
     _graceTimer?.cancel();
     _graceTimer = null;
@@ -314,8 +473,12 @@ class _AndroidPlaybackState extends State<Playback> {
     _buffered = false;
     _position = Duration.zero;
     _duration = Duration.zero;
+    widget.controller?.reportPosition(_position, _duration);
     _pendingError = null;
     _subtitleTracks = const [];
+    _subtitlesTurnedOnAt = null;
+    _subtitlesFailed = keepSubtitlesOff;
+    _audioChosen = false;
     _setLoading(true);
     widget.controller?.update(
       isPlaying: true,
@@ -330,12 +493,13 @@ class _AndroidPlaybackState extends State<Playback> {
       await _player.load(
         url: widget.channel.url,
         headers: widget.channel.headers,
-        startAt: widget.startAt,
+        startAt: resumeAt ?? widget.startAt,
         force: true,
       );
       if (!mounted || generation != _openGeneration) return;
       await _player.setSubtitleTrack(NativeVideoPlayerSubtitleTrack.off());
       await _refreshSubtitles();
+      await _chooseAudioTrack();
     } catch (_) {
       _reportError('Unable to open this stream.');
     }
@@ -444,6 +608,9 @@ class _PlaybackState extends State<Playback> {
   /// Held until the stream reports a duration, because seeking before the
   /// media has loaded is unreliable.
   Duration? _pendingSeek;
+
+  /// Whether the English audio track has already been chosen for this stream.
+  bool _audioChosen = false;
   int _openGeneration = 0;
 
   @override
@@ -454,6 +621,7 @@ class _PlaybackState extends State<Playback> {
     widget.controller?.bind(
       togglePlayback: _player.playOrPause,
       seekBy: _seekBy,
+      seekTo: _seekTo,
       toggleSubtitles: _toggleSubtitles,
     );
     _subscriptions.addAll([
@@ -465,6 +633,7 @@ class _PlaybackState extends State<Playback> {
             .where((track) => track.id != 'auto' && track.id != 'no')
             .toList();
         widget.controller?.update(subtitlesAvailable: available.isNotEmpty);
+        unawaited(_chooseAudioTrack(tracks.audio));
       }),
       _player.stream.track.listen(
         (track) => widget.controller?.update(
@@ -475,6 +644,7 @@ class _PlaybackState extends State<Playback> {
       _player.stream.position.listen((position) {
         if (position > Duration.zero) _markStarted();
         _position = position;
+        widget.controller?.reportPosition(_position, _duration);
         final now = DateTime.now();
         if (now.difference(_lastReport) >= _reportEvery) {
           _lastReport = now;
@@ -483,6 +653,7 @@ class _PlaybackState extends State<Playback> {
       }),
       _player.stream.duration.listen((duration) {
         _duration = duration;
+        widget.controller?.reportPosition(_position, _duration);
         final seek = _pendingSeek;
         // Seeking is only reliable once the media has reported its length.
         if (seek != null && duration > Duration.zero) {
@@ -514,6 +685,7 @@ class _PlaybackState extends State<Playback> {
       widget.controller?.bind(
         togglePlayback: _player.playOrPause,
         seekBy: _seekBy,
+        seekTo: _seekTo,
         toggleSubtitles: _toggleSubtitles,
       );
     }
@@ -581,11 +753,13 @@ class _PlaybackState extends State<Playback> {
     }
   }
 
-  Future<void> _seekBy(Duration delta) async {
-    var target = _position + delta;
-    if (target < Duration.zero) target = Duration.zero;
-    if (_duration > Duration.zero && target > _duration) target = _duration;
-    await _player.seek(target);
+  Future<void> _seekBy(Duration delta) => _seekTo(_position + delta);
+
+  Future<void> _seekTo(Duration target) async {
+    var wanted = target;
+    if (wanted < Duration.zero) wanted = Duration.zero;
+    if (_duration > Duration.zero && wanted > _duration) wanted = _duration;
+    await _player.seek(wanted);
   }
 
   Future<void> _toggleSubtitles() async {
@@ -594,8 +768,38 @@ class _PlaybackState extends State<Playback> {
         .toList();
     if (widget.controller?.subtitlesEnabled ?? false) {
       await _player.setSubtitleTrack(SubtitleTrack.no());
-    } else if (tracks.isNotEmpty) {
-      await _player.setSubtitleTrack(tracks.first);
+      return;
+    }
+    if (tracks.isEmpty) return;
+    final chosen =
+        preferredEnglishTrack(
+          tracks,
+          language: (track) => track.language ?? '',
+          name: (track) => track.title ?? '',
+        ) ??
+        tracks.first;
+    await _player.setSubtitleTrack(chosen);
+  }
+
+  /// Chooses the English audio track once per stream, where the stream offers
+  /// a choice at all.
+  Future<void> _chooseAudioTrack(List<AudioTrack> tracks) async {
+    if (_audioChosen) return;
+    final choices = tracks
+        .where((track) => track.id != 'auto' && track.id != 'no')
+        .toList();
+    if (choices.length < 2) return;
+    _audioChosen = true;
+    final chosen = preferredEnglishTrack(
+      choices,
+      language: (track) => track.language ?? '',
+      name: (track) => track.title ?? '',
+    );
+    if (chosen == null || chosen.id == _player.state.track.audio.id) return;
+    try {
+      await _player.setAudioTrack(chosen);
+    } catch (_) {
+      // Whatever the stream opened with keeps playing.
     }
   }
 
@@ -606,8 +810,10 @@ class _PlaybackState extends State<Playback> {
     _started = false;
     _buffered = false;
     _pendingSeek = widget.startAt;
+    _audioChosen = false;
     _position = Duration.zero;
     _duration = Duration.zero;
+    widget.controller?.reportPosition(_position, _duration);
     _pendingError = null;
     widget.controller?.update(
       isPlaying: true,

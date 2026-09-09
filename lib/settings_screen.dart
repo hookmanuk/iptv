@@ -67,18 +67,29 @@ class SettingsScreen extends StatefulWidget {
   /// Holds the viewer's preferences as well as the playlist.
   final Library library;
   final UpdateDownloader? downloader;
-  final Future<bool> Function(String path)? installer;
+  final Future<InstallOutcome> Function(String path)? installer;
   final ReleaseChecker? checker;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-enum _Stage { idle, downloading, installing, done, failed }
+enum _Stage {
+  idle,
+  downloading,
+  installing,
+  done,
+
+  /// The package is downloaded and the permission screen is open in front of
+  /// it. Coming back to the app installs it.
+  waitingForPermission,
+  failed,
+}
 
 enum _Check { checking, upToDate, available, failed }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   String _version = '';
   int _installedBuild = 0;
   _Check _check = _Check.checking;
@@ -88,6 +99,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   double _progress = 0;
   String? _message;
   bool _cancelRequested = false;
+
+  /// The downloaded package, kept while the viewer is away granting the
+  /// permission that will let it be installed.
+  String? _pendingInstall;
 
   /// The refresh rates the display offers. Empty where the host cannot switch
   /// modes at all, which is where the choice is not offered.
@@ -104,8 +119,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       (_check == _Check.available || _check == _Check.failed);
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    final pending = _pendingInstall;
+    // Back from the permission screen with a package still waiting: install
+    // it rather than making the viewer press Update a second time.
+    if (pending == null || _stage != _Stage.waitingForPermission) return;
+    unawaited(_install(pending));
+  }
+
+  @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Independent of each other: a slow version lookup must not hold up the
     // check, and either one arriving re-decides what to offer.
     unawaited(_readVersion());
@@ -115,6 +141,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
     super.dispose();
   }
@@ -271,25 +298,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _revealUpdateStatus();
         return;
       }
-      setState(() => _stage = _Stage.installing);
-      _revealUpdateStatus();
-      final install = widget.installer ?? SystemChannel.installUpdate;
-      final started = await install(path);
-      if (!mounted) return;
-      setState(() {
-        _stage = started ? _Stage.done : _Stage.failed;
-        // Android refuses the installer outright until this app is allowed to
-        // install unknown apps, and says nothing while doing so — which is
-        // what made the first attempt at updating look like a dead button.
-        // The host opens that setting on the way out; this names it, so the
-        // viewer knows what they have been taken there to do.
-        _message = started
-            ? 'Confirm the install when the system asks. If it refuses, allow '
-                  'this app to install unknown apps and try again.'
-            : 'The downloaded update could not be opened. Allow IPTV to '
-                  'install unknown apps, then press Try again.';
-      });
-      _revealUpdateStatus();
+      await _install(path);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -300,6 +309,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
       _revealUpdateStatus();
     }
+  }
+
+  /// Hands the package over, and says what became of it.
+  ///
+  /// Android refuses the installer outright until this app is allowed to
+  /// install unknown apps, and says nothing while doing so — which is what
+  /// made the first press of Update look like a dead button. The host opens
+  /// that setting instead; the install then runs itself the moment the viewer
+  /// comes back, rather than costing them a second press.
+  Future<void> _install(String path) async {
+    setState(() {
+      _stage = _Stage.installing;
+      _pendingInstall = path;
+    });
+    _revealUpdateStatus();
+    final install = widget.installer ?? SystemChannel.installUpdate;
+    final outcome = await install(path);
+    if (!mounted) return;
+    setState(() {
+      _stage = switch (outcome) {
+        InstallOutcome.started => _Stage.done,
+        InstallOutcome.permissionNeeded => _Stage.waitingForPermission,
+        InstallOutcome.failed => _Stage.failed,
+      };
+      _message = switch (outcome) {
+        InstallOutcome.started =>
+          'Confirm the install when the system asks.',
+        InstallOutcome.permissionNeeded =>
+          'Allow IPTV to install unknown apps on the settings screen that has '
+              'just opened. The install carries on by itself when you come '
+              'back.',
+        InstallOutcome.failed =>
+          'The downloaded update could not be opened. Allow IPTV to install '
+              'unknown apps, then press Try again.',
+      };
+    });
+    _revealUpdateStatus();
   }
 
   /// Streams the published archive to the path the host sets aside for it,
@@ -536,6 +582,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             autofocus: true,
             onPressed: busy ? null : _checkForUpdate,
             child: const Text('Check again'),
+          )
+        // The package is already downloaded and only the permission stands
+        // in the way: offer the install itself rather than a download that
+        // would fetch the same release again.
+        else if (_stage == _Stage.waitingForPermission &&
+            _pendingInstall != null)
+          TextButton(
+            key: const Key('install-button'),
+            autofocus: true,
+            onPressed: () => unawaited(_install(_pendingInstall!)),
+            child: const Text('Install'),
           )
         else
           TextButton(

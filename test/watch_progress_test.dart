@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
+import 'package:iptv/playback.dart';
 import 'package:iptv/xtream_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -24,6 +25,7 @@ void main() {
     Channel(name: 'World News', url: 'https://example.com/live/1.ts'),
     series,
   ];
+
   /// The row in the list, rather than any text that matches it: the pane
   /// beside the browser shows the highlighted item's name and plot as well.
   final seriesRow = find.byKey(const ValueKey('channel-${'https://example.com/series/12'}'));
@@ -711,6 +713,291 @@ void main() {
       tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,
       0,
     );
+  });
+
+  group('In Progress', () {
+    test('lists films past five per cent and short of watched', () async {
+      final store = await makeLibrary();
+      const started = 'https://example.com/movie/7.mkv';
+      const barely = 'https://example.com/movie/8.mkv';
+      const finished = 'https://example.com/movie/9.mkv';
+      await store.replace(const [
+        Channel(name: 'Started', url: started, kind: MediaKind.movie),
+        Channel(name: 'Barely', url: barely, kind: MediaKind.movie),
+        Channel(name: 'Finished', url: finished, kind: MediaKind.movie),
+      ], 'Test');
+      await store.recordProgress(started, const Duration(minutes: 30), hour);
+      // Two minutes in is a title card and a change of mind, not progress.
+      await store.recordProgress(barely, const Duration(minutes: 2), hour);
+      await store.recordProgress(finished, const Duration(minutes: 55), hour);
+
+      expect(store.inProgress(MediaKind.movie).map((channel) => channel.url), [
+        started,
+      ]);
+    });
+
+    test('lists episodes rather than the series they came from', () async {
+      final store = await makeLibrary();
+      const series = 'https://example.com/series/12';
+      final parts = episodes(3);
+      await store.rememberSeriesEpisodes(series, parts);
+      await store.recordProgress(
+        parts[1].url,
+        const Duration(minutes: 20),
+        hour,
+      );
+      await store.recordProgress(
+        parts[2].url,
+        const Duration(minutes: 58),
+        hour,
+      );
+
+      final open = store.inProgress(MediaKind.series);
+      expect(open.map((channel) => channel.url), [parts[1].url]);
+      // The series itself is not what carrying on means.
+      expect(open.map((channel) => channel.url), isNot(contains(series)));
+      expect(store.seriesForEpisode(parts[1].url)?.url, series);
+    });
+
+    test('puts the most recently watched first', () async {
+      final store = await makeLibrary();
+      const first = 'https://example.com/movie/7.mkv';
+      const second = 'https://example.com/movie/8.mkv';
+      await store.replace(const [
+        Channel(name: 'First', url: first, kind: MediaKind.movie),
+        Channel(name: 'Second', url: second, kind: MediaKind.movie),
+      ], 'Test');
+      await store.recordProgress(first, const Duration(minutes: 20), hour);
+      await store.recordProgress(second, const Duration(minutes: 20), hour);
+      expect(store.inProgress(MediaKind.movie).map((c) => c.url), [
+        second,
+        first,
+      ]);
+    });
+
+    testWidgets('the category lists a part-watched episode by its series', (
+      tester,
+    ) async {
+      final store = await makeLibrary();
+      final parts = episodes(3);
+      await store.rememberSeriesEpisodes(
+        'https://example.com/series/12',
+        parts,
+      );
+      await store.recordProgress(
+        parts[1].url,
+        const Duration(minutes: 20),
+        const Duration(hours: 1),
+      );
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(IptvApp(library: store));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('browser-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('TV'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In Progress').last);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(ValueKey('channel-${parts[1].url}')), findsOneWidget);
+      // The episode alone says little, so the row names its series.
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('channel-${parts[1].url}')),
+          matching: find.text('A Series'),
+        ),
+        findsOneWidget,
+      );
+      // The series itself is not offered here, nor are its other episodes.
+      expect(find.byKey(ValueKey('channel-${parts[0].url}')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('channel-https://example.com/series/12')),
+        findsNothing,
+      );
+    });
+  });
+
+  testWidgets('the controls open with a button focused for the remote', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(library: store, playbackBuilder: (_) => const SizedBox.shrink()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('channel-https://example.com/live/1.ts')),
+    );
+    await tester.pumpAndSettle();
+
+    // The bar comes up on a button rather than on the player behind it, so a
+    // remote has somewhere to go from the first press.
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'close player');
+    final opened = FocusManager.instance.primaryFocus;
+
+    // Left moves along the bar rather than doing nothing.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, isNot(opened));
+    expect(FocusManager.instance.primaryFocus, isNotNull);
+
+    await tester.tap(find.byTooltip('Close player'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a remote scrubs the bar with left and right', (tester) async {
+    final store = await makeLibrary();
+    late PlaybackController controller;
+    final seeks = <Duration>[];
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        playbackBuilder: (request) {
+          controller = request.controller;
+          request.controller.bind(
+            togglePlayback: () async {},
+            seekBy: (_) async {},
+            seekTo: (target) async => seeks.add(target),
+            toggleSubtitles: () async {},
+          );
+          return const SizedBox.shrink();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('channel-https://example.com/live/1.ts')),
+    );
+    await tester.pumpAndSettle();
+    controller.reportPosition(
+      const Duration(minutes: 10),
+      const Duration(hours: 1, minutes: 40),
+    );
+    await tester.pump();
+
+    // Up reaches the bar from every button, the close button at the far
+    // right included: it sits beyond the track's own right edge, and used to
+    // find nothing above it and drop the focus altogether.
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'close player');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'seek bar');
+
+    // Down goes back to the button the bar was reached from.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'close player');
+
+    // And up reaches the bar again from a button along the row, not only
+    // from the one it was left by.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, isNot('seek bar'));
+    expect(FocusManager.instance.primaryFocus, isNotNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'seek bar');
+
+    // A hundredth of a 100-minute film is a minute a press, and the clock
+    // follows the presses rather than the stream.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(find.text('12:00'), findsOneWidget);
+    expect(seeks, isEmpty);
+
+    // The seek waits for the presses to stop, so a scrub across a film is
+    // one seek rather than one per press.
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(seeks, const [Duration(minutes: 12)]);
+
+    // Back the other way, committed by OK rather than by waiting.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(seeks.last, const Duration(minutes: 11));
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('the player shows how far through and how long is left', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    late PlaybackController controller;
+    final seeks = <Duration>[];
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        playbackBuilder: (request) {
+          controller = request.controller;
+          request.controller.bind(
+            togglePlayback: () async {},
+            seekBy: (_) async {},
+            seekTo: (target) async => seeks.add(target),
+            toggleSubtitles: () async {},
+          );
+          return const SizedBox.shrink();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('channel-https://example.com/live/1.ts')),
+    );
+    await tester.pumpAndSettle();
+
+    // A live stream reports no length, so there is nothing to measure.
+    expect(find.byKey(const Key('playback-progress')), findsNothing);
+
+    const duration = Duration(hours: 1, minutes: 30);
+    controller.reportPosition(const Duration(minutes: 3, seconds: 5), duration);
+    await tester.pump();
+    final bar = find.byKey(const Key('playback-progress'));
+    expect(tester.widget<Slider>(bar).value, closeTo(185 / 5400, 0.0001));
+    expect(find.text('3:05'), findsOneWidget);
+    expect(find.text('-1:26:55'), findsOneWidget);
+
+    // Dragging the bar seeks, and the clocks follow the drag rather than
+    // waiting for the player to report arriving.
+    final track = tester.getRect(bar);
+    await tester.dragFrom(
+      track.centerLeft + Offset(track.width * 185 / 5400, 0),
+      Offset(track.width / 2, 0),
+    );
+    await tester.pumpAndSettle();
+    expect(seeks, hasLength(1));
+    // Roughly the middle: the slider insets its track by the thumb's radius,
+    // so the drag does not map exactly onto the row's own width.
+    expect(seeks.single.inMinutes, closeTo(45, 5));
+    expect(find.text(formatPlaybackTime(seeks.single)), findsOneWidget);
+
+    // The bar lets go once the player reports it got there.
+    controller.reportPosition(seeks.single, duration);
+    await tester.pump();
+    controller.reportPosition(duration - const Duration(minutes: 1), duration);
+    await tester.pump();
+    expect(find.text('-1:00'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Close player'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('Back leaves the player in one press and keeps the browser', (

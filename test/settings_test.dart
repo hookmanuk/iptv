@@ -82,7 +82,7 @@ void main() {
         },
         updateInstaller: (path) async {
           installed.add(path);
-          return true;
+          return InstallOutcome.started;
         },
       ),
     );
@@ -109,7 +109,7 @@ void main() {
           if (attempts == 1) throw StateError('offline');
           return '/tmp/app-release.apk';
         },
-        updateInstaller: (_) async => true,
+        updateInstaller: (_) async => InstallOutcome.started,
       ),
     );
 
@@ -135,7 +135,7 @@ void main() {
         library: await makeLibrary(),
         releaseChecker: newer,
         updateDownloader: (_, _) async => '/tmp/app-release.apk',
-        updateInstaller: (_) async => true,
+        updateInstaller: (_) async => InstallOutcome.started,
       ),
     );
     final panel = find
@@ -153,6 +153,42 @@ void main() {
     expect(find.textContaining('Confirm the install'), findsOneWidget);
   });
 
+  testWidgets('a package waiting on permission installs itself on the way back', (
+    tester,
+  ) async {
+    final handed = <String>[];
+    var granted = false;
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (path) async {
+          handed.add(path);
+          // Android refuses until this app may install unknown apps; the
+          // host opens that setting and the viewer grants it.
+          if (!granted) {
+            granted = true;
+            return InstallOutcome.permissionNeeded;
+          }
+          return InstallOutcome.started;
+        },
+      ),
+    );
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('install unknown apps'), findsOneWidget);
+    expect(handed, ['/tmp/app-release.apk']);
+
+    // Coming back from that screen installs the package already downloaded,
+    // rather than costing a second press and a second download.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(handed, ['/tmp/app-release.apk', '/tmp/app-release.apk']);
+    expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
   testWidgets('an installer that refuses to open says so', (tester) async {
     await openSettings(
       tester,
@@ -160,7 +196,7 @@ void main() {
         library: await makeLibrary(),
         releaseChecker: newer,
         updateDownloader: (_, _) async => '/tmp/app-release.apk',
-        updateInstaller: (_) async => false,
+        updateInstaller: (_) async => InstallOutcome.failed,
       ),
     );
     await tester.tap(find.byKey(const Key('update-button')));
@@ -187,7 +223,7 @@ void main() {
         },
         updateInstaller: (_) async {
           installs++;
-          return true;
+          return InstallOutcome.started;
         },
       ),
     );
@@ -230,7 +266,7 @@ void main() {
           notes: 'Faster startup.',
         ),
         updateDownloader: (_, _) async => '/tmp/app-release.apk',
-        updateInstaller: (_) async => true,
+        updateInstaller: (_) async => InstallOutcome.started,
       ),
     );
     expect(find.text('Version 1.2.3 is available.'), findsOneWidget);
@@ -253,7 +289,7 @@ void main() {
           downloads++;
           return '/tmp/app-release.apk';
         },
-        updateInstaller: (_) async => true,
+        updateInstaller: (_) async => InstallOutcome.started,
       ),
     );
 
@@ -275,7 +311,7 @@ void main() {
         library: await makeLibrary(),
         releaseChecker: () async => throw StateError('offline'),
         updateDownloader: (_, _) async => '/tmp/app-release.apk',
-        updateInstaller: (_) async => true,
+        updateInstaller: (_) async => InstallOutcome.started,
       ),
     );
 
@@ -337,7 +373,10 @@ void main() {
       expect(await SystemChannel.matchFrameRate(50), isFalse);
       await SystemChannel.clearFrameRate();
       expect(await SystemChannel.updateFilePath(), isNull);
-      expect(await SystemChannel.installUpdate('/tmp/x.apk'), isFalse);
+      expect(
+        await SystemChannel.installUpdate('/tmp/x.apk'),
+        InstallOutcome.failed,
+      );
       expect(calls, isEmpty);
     });
   });

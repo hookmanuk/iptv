@@ -128,6 +128,19 @@ class Channel {
 /// different kind of number from the one above it.
 String formatRating(double rating) => rating.toStringAsFixed(1);
 
+/// A playback clock as `12:34`, or `1:02:03` once an hour is in it. Minutes
+/// keep their leading zero only when hours are shown, so a film's remaining
+/// time does not read as a different kind of number from a short episode's.
+String formatPlaybackTime(Duration value) {
+  final total = value.isNegative ? Duration.zero : value;
+  final hours = total.inHours;
+  final minutes = total.inMinutes.remainder(60);
+  final seconds = total.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return hours == 0
+      ? '$minutes:$seconds'
+      : '$hours:${minutes.toString().padLeft(2, '0')}:$seconds';
+}
+
 /// The same, for a score still in the text a provider supplied it as. Text
 /// that is not a number is passed through untouched: panels occasionally
 /// answer with a certificate such as `PG` under the same field.

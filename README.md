@@ -61,6 +61,12 @@ Up and down move a tile by a whole row. The order is saved as you go; **Done** o
 
 Films and series can be favourited alongside channels, and a small badge marks which tiles are which. A favourited series opens its episode list rather than playing, and its tile shows how far through it you are — `3/6 watched` — for any series you have opened at least once.
 
+### In Progress
+
+Movies and Series both offer **In Progress**, which lists what was left part-way through: more than 5% seen and short of the 90% that counts as watched. Films stand for themselves; Series answers with **episodes**, not shows, since carrying on with a series means an episode. Each row names the series it came out of, carries its own progress bar, and favouriting it stars the whole series as it does everywhere else. The most recently watched comes first.
+
+Only series that have been opened at least once are watched for: those are the ones whose episodes the app has records of, so an episode of a series never opened on this device cannot appear.
+
 ### TMDB trending
 
 When TMDB access is configured, the Movies and Series category menu includes **Trending this week**. It gathers TMDB's top hundred of the week — five pages of twenty for each of movies and series — and orders them by release or first air date, newest first. Only titles already available from the IPTV provider are listed, so every result remains playable. A title TMDB gives no date sorts last rather than being dropped.
@@ -117,11 +123,21 @@ Each episode row shows a progress bar, and finished ones a tick. An episode's me
 
 Playback is always fullscreen, on every platform. The controls fade out after four seconds and come back on any key, tap or pointer movement; the first press after they fade only brings them back, so nothing is triggered by accident. Escape or Back closes the player straight away, faded controls or not — a Back that appears to do nothing invites a second press, which would land on the screen behind.
 
+A progress bar sits above the buttons, with the time elapsed on its left and the time left to run — as `-1:26:55` — on its right. It follows the player's own position, so it keeps its own clock rather than the five-second one the library's resume point is saved on. A live stream reports no length, so it carries no bar.
+
+The bar is its own focus stop: up from any button goes to it and down goes back to the button it was reached from. Both are answered outright rather than left to directional traversal, which decides by what overlaps what — the close button sits out beyond the track's right edge, so up from it found nothing above and dropped the focus altogether. Left and right scrub it — a hundredth of the stream a press, never less than fifteen seconds, so crossing a film takes the same number of presses whatever its length — and holding a direction repeats. The seek waits 700ms for the presses to stop, so a scrub across a film is one seek rather than one per press; OK goes there without waiting, and moving off the bar commits wherever it was left. The bar takes the focus ring and a thicker track while it holds it.
+
+Dragging or tapping the bar seeks, and both clocks follow the drag rather than waiting for the stream to arrive — the bar holds where it was put until the player reports getting there, so a seek never reads as having been refused.
+
 Left and right belong to whichever is on screen: with the control bar up they move between its buttons, which is a remote's only way to reach them, and with the picture clear they skip 30 seconds back and forward. Skipping leaves the bar down, so the next press skips again.
 
 The screen is held awake for as long as the player is open, since a television's own sleep timer counts button presses rather than playback.
 
 On Android, playback uses AndroidX Media3/ExoPlayer with a native `SurfaceView`. Video and audio therefore use the Fire TV's native codec pipeline, including Dolby audio negotiation, while embedded subtitle tracks remain selectable from the app's subtitle button. Windows continues to use media_kit.
+
+The bar opens with the close button focused, so a remote's left and right have somewhere to go from the moment it appears; controls brought up by a tap or by the player opening take the focus onto the buttons at the first direction pressed.
+
+Where a stream carries more than one audio track, the English one is chosen automatically — read from the track's language code (`en`, `eng`, `en-US`) or from its name — and the subtitle button turns on the English subtitle track rather than whichever came first. A commentary, described or hearing-impaired track is only taken when English is on offer nowhere else. Captions that take playback down with them — a track the decoder cannot handle — are switched off again and the stream is picked up where it stopped, with the subtitle button left dead for the rest of it rather than offering a track that has already failed.
 
 A failed stream keeps its controls up rather than fading them away, and OK retries it from wherever focus happens to be — the Retry button on the overlay cannot be reached by a remote.
 
@@ -164,7 +180,9 @@ The title bar carries the app's own mark rather than the word IPTV, and **Settin
 - A build that is the same or older shows *This is the latest version* and offers **Check again** instead of a download, so the same package is never fetched twice.
 - A check that fails still allows updating: a missing or unreachable manifest must not be able to block updates altogether.
 
-Choosing **Update** downloads `app-release.zip`, unpacks the package out of it on the host, and hands that to the Android system installer, which asks you to confirm — nothing installs silently, and the device must be set to allow this app to install unknown apps. A download in progress can be cancelled, and a part-written archive is deleted rather than left behind. Releases are published zipped because an APK stores its native libraries uncompressed, so the archive is a good deal smaller to pull down; the plain APK is published as well, for copies installed before this existed.
+Choosing **Update** downloads `app-release.zip`, unpacks the package out of it on the host, and hands that to the Android system installer, which asks you to confirm — nothing installs silently, and the device must be set to allow this app to install unknown apps. A download in progress can be cancelled, and a part-written archive is deleted rather than left behind.
+
+The first press of **Update** on a device that has not yet allowed this app to install unknown apps opens that setting instead of the installer — Android refuses silently, which is what used to make the first press look like a dead button and the second one work. The downloaded package is kept, the panel says what the settings screen is for, and coming back to the app installs it without a second press or a second download. The **Install** button offers the same thing by hand. Releases are published zipped because an APK stores its native libraries uncompressed, so the archive is a good deal smaller to pull down; the plain APK is published as well, for copies installed before this existed.
 
 Updates are Android-only; on Windows the button is disabled, since the published artefact is an APK.
 

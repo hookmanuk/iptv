@@ -1,6 +1,19 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
 
+/// What came of handing a downloaded package to the system installer.
+enum InstallOutcome {
+  /// The installer is on screen, waiting for the viewer to confirm.
+  started,
+
+  /// This app may not install packages yet. The setting that grants it has
+  /// been opened, and the install can be tried again on the way back.
+  permissionNeeded,
+
+  /// Nothing on this device would open the package.
+  failed,
+}
+
 /// The Android host: display refresh rate, and handing an update package to
 /// the system installer. Every call is a no-op elsewhere, so callers need no
 /// platform checks of their own.
@@ -136,12 +149,20 @@ class SystemChannel {
 
   /// Opens the system installer for a downloaded package. The user confirms
   /// the install; nothing happens silently. Where the host is not allowed to
-  /// install packages, it opens that setting instead and reports failure.
-  static Future<bool> installUpdate(String path) async {
-    if (!isSupported()) return false;
-    final started = await channel.invokeMethod<bool>('installUpdate', {
+  /// install packages, it opens that setting instead and says so, so the
+  /// caller can install as soon as the viewer comes back rather than making
+  /// them ask again.
+  static Future<InstallOutcome> installUpdate(String path) async {
+    if (!isSupported()) return InstallOutcome.failed;
+    final outcome = await channel.invokeMethod<String>('installUpdate', {
       'path': path,
     });
-    return started ?? false;
+    return switch (outcome) {
+      'started' => InstallOutcome.started,
+      'permission' => InstallOutcome.permissionNeeded,
+      // 'missing' and 'failed' both leave the viewer with nothing installed,
+      // and an older host that answers with neither is no different.
+      _ => InstallOutcome.failed,
+    };
   }
 }

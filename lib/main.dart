@@ -128,7 +128,7 @@ class IptvApp extends StatelessWidget {
   final RecommendationLoader? recommendationLoader;
   final TmdbCredentials tmdbCredentials;
   final UpdateDownloader? updateDownloader;
-  final Future<bool> Function(String path)? updateInstaller;
+  final Future<InstallOutcome> Function(String path)? updateInstaller;
   final ReleaseChecker? releaseChecker;
 
   @override
@@ -212,7 +212,7 @@ class HomeScreen extends StatefulWidget {
   final RecommendationLoader? recommendationLoader;
   final TmdbCredentials tmdbCredentials;
   final UpdateDownloader? updateDownloader;
-  final Future<bool> Function(String path)? updateInstaller;
+  final Future<InstallOutcome> Function(String path)? updateInstaller;
   final ReleaseChecker? releaseChecker;
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -226,6 +226,11 @@ const kindLabelTv = 'TV';
 class _HomeScreenState extends State<HomeScreen> {
   static const _trendingGroup = '\u0000tmdb-trending';
   static const _recommendedGroup = '\u0000tmdb-recommended';
+
+  /// Films, and episodes of series that have been opened, left part-way
+  /// through. Episodes stand for themselves here rather than for the series
+  /// they came from: carrying on means an episode, not a folder.
+  static const _inProgressGroup = '\u0000in-progress';
 
   /// Recommendations narrowed to factual titles. Documentaries sit in the
   /// movie catalogue alongside the films, where a viewer after one has to
@@ -321,9 +326,11 @@ class _HomeScreenState extends State<HomeScreen> {
   /// list is a stream of highlights, so it settles rather than following each
   /// one: a rebuild and a request to the provider are worth only a pause.
   Channel? _preview;
+
   /// The row whose details a phone tap just brought up: the next tap on it
   /// opens it rather than showing the same details again.
   String? _openRequested;
+
   /// Whether this is a phone or tablet rather than a television or a desktop.
   /// Touch has no hover to show a row's details with, so a row there takes a
   /// tap to show them and a second one to open it.
@@ -338,6 +345,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Channel? _selectedSeries;
   final _playerFocus = FocusNode(debugLabel: 'player');
   final _playerCloseFocus = FocusNode(debugLabel: 'close player');
+  final _playerScrubFocus = FocusNode(debugLabel: 'seek bar');
+  final _playerControlsScope = FocusScopeNode(debugLabel: 'player controls');
   final _playbackController = PlaybackController();
   bool _controlsVisible = true;
   Timer? _controlsTimer;
@@ -415,6 +424,7 @@ class _HomeScreenState extends State<HomeScreen> {
             .asNameMap()[widget.library.recommendationSort] ??
         RecommendationSort.newest;
     FocusManager.instance.addListener(_trackFocus);
+    _playbackController.addListener(_onPlaybackProgress);
     HardwareKeyboard.instance.addHandler(_guardHeader);
     // The channel list opens with the app, and takes the focus, unless the
     // viewer has turned that off in Settings.
@@ -463,6 +473,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshTimer?.cancel();
     _playerFocus.dispose();
     _playerCloseFocus.dispose();
+    _playerScrubFocus.dispose();
+    _playerControlsScope.dispose();
+    _scrubCommitTimer?.cancel();
+    _playbackController.removeListener(_onPlaybackProgress);
     _playbackController.dispose();
     _recommendations.dispose();
     super.dispose();
@@ -1116,7 +1130,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _selectedSeries =
           (_episodes?.any((episode) => episode.url == channel.url) ?? false)
           ? _series
-          : null;
+          // An episode opened from In Progress was not opened out of a
+          // series list, so the library is asked which series it belongs
+          // to; the player's star acts on that rather than on the episode.
+          : widget.library.seriesForEpisode(channel.url);
       if (_selectedSeries != null) _episodeReturnUrl = channel.url;
       _resumeAt = widget.library.resumePoint(channel.url);
       _watchedBeforePlayback = widget.library.isWatched(channel.url);
@@ -1126,13 +1143,10 @@ class _HomeScreenState extends State<HomeScreen> {
     _setImmersive(true);
     // A television's sleep timer counts button presses, not playback.
     unawaited(SystemChannel.keepScreenOn(true));
-    _showControls();
-    // The player itself takes focus so the remote's keys reach it. Without
-    // this, focus dies with the list the viewer just left and nothing —
-    // including retry — responds.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _selected != null) _playerFocus.requestFocus();
-    });
+    // The controls open focused on a button, so left and right have somewhere
+    // to go from the moment they appear. Focus otherwise died with the list
+    // the viewer just left, leaving the bar up but inert.
+    _showControls(takeFocus: true);
   }
 
   /// Playback controls fade out so they do not sit over the picture; any key,
@@ -1143,7 +1157,15 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!_controlsVisible) setState(() => _controlsVisible = true);
     if (takeFocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _controlsVisible) _playerCloseFocus.requestFocus();
+        if (!mounted || !_controlsVisible) return;
+        // Before the bar has built there is no button to land on, and focus
+        // has to go somewhere: the player itself answers the remote's keys,
+        // retry included.
+        if (_playerCloseFocus.context != null) {
+          _playerCloseFocus.requestFocus();
+        } else {
+          _playerFocus.requestFocus();
+        }
       });
     }
     // A failed stream keeps its controls up: there is nothing to watch behind
@@ -1180,6 +1202,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _closePlayer() {
+    _scrubTo = null;
+    _scrubCommitTimer?.cancel();
+    _scrubCommitTimer = null;
     _controlsTimer?.cancel();
     _controlsTimer = null;
     final browserOffset = _playerBrowserOffset;
@@ -2127,6 +2152,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool get _documentariesOnly => _group == _recommendedDocumentariesGroup;
 
+  bool get _inProgressView => _group == _inProgressGroup;
+
   /// The list the open category asks TMDB for. Documentaries and films are
   /// recommended from what was watched of each, so they are two lists rather
   /// than one list filtered two ways.
@@ -2249,6 +2276,12 @@ class _HomeScreenState extends State<HomeScreen> {
       'No TV series in this library. Sign in with Xtream Codes to import a '
           'series catalogue.',
   };
+
+  String get _inProgressEmptyMessage => _kind == MediaKind.movie
+      ? 'No films part-way through. Start one and it will wait for you here.'
+      : 'No episodes part-way through. Only series you have opened are '
+            'watched for, since those are the ones the app knows the '
+            'episodes of.';
 
   String get _recommendationEmptyMessage {
     if (!_recommendations.configured) {
@@ -2416,6 +2449,8 @@ class _HomeScreenState extends State<HomeScreen> {
         ? _trendingChannels(kindChannels)
         : _recommendedView
         ? _recommendations.forScope(_scope, sort: _recommendationSort)
+        : _inProgressView
+        ? library.inProgress(_kind)
         : kindChannels;
     final visible = filteredChannels
         .where(
@@ -2423,6 +2458,7 @@ class _HomeScreenState extends State<HomeScreen> {
               (_group == null ||
                   _trendingView ||
                   _recommendedView ||
+                  _inProgressView ||
                   channel.group == _group) &&
               (!_documentariesOnly || channel.isDocumentary) &&
               (channel.name.toLowerCase().contains(query) ||
@@ -2456,7 +2492,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         initialValue:
                             groups.contains(_group) ||
                                 _trendingView ||
-                                _recommendedView
+                                _recommendedView ||
+                                _inProgressView
                             ? _group
                             : null,
                         isExpanded: true,
@@ -2474,6 +2511,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                     ? 'Trending Movies'
                                     : 'Trending this week',
                               ),
+                            ),
+                          if (_kind != MediaKind.live)
+                            const DropdownMenuItem<String>(
+                              value: _inProgressGroup,
+                              child: Text('In Progress'),
                             ),
                           if (_kind != MediaKind.live)
                             DropdownMenuItem<String>(
@@ -2632,6 +2674,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ? 'None of this week’s TMDB trending titles are in your library.'
                       : _recommendedView
                       ? _recommendationEmptyMessage
+                      : _inProgressView
+                      ? _inProgressEmptyMessage
                       : 'Nothing matches. Try another search or category.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Colors.white70, height: 1.5),
@@ -2650,11 +2694,19 @@ class _HomeScreenState extends State<HomeScreen> {
               final score = _recommendedView
                   ? _recommendations.scoreFor(_scope, channel)
                   : null;
+              // Favouriting an episode favourites the series it came out of,
+              // as it does everywhere else the episode appears.
+              final series = _inProgressView
+                  ? library.seriesForEpisode(channel.url)
+                  : null;
+              final favoriteTarget = series ?? channel;
               return ChannelTile(
                 channel: channel,
                 subtitle: _recommendedView
                     ? _recommendations.subtitleFor(_scope, channel)
-                    : null,
+                    // An episode on its own says little: the series it came
+                    // out of is what tells one "Episode 3" from another.
+                    : series?.name,
                 priority: score == null
                     ? null
                     : RecommendationPriority(
@@ -2664,20 +2716,21 @@ class _HomeScreenState extends State<HomeScreen> {
                             _recommendations.subtitleFor(_scope, channel) ?? '',
                       ),
                 selected: active,
-                favorite: library.isFavorite(channel.url),
+                favorite: library.isFavorite(favoriteTarget.url),
                 autofocus: index == 0 && _restoreBrowserUrl == null,
-                favoriteTooltip: channel.kind == MediaKind.series
+                favoriteTooltip: favoriteTarget.kind == MediaKind.series
                     ? _favoriteLabel(
-                        channel,
-                        favorite: library.isFavorite(channel.url),
+                        favoriteTarget,
+                        favorite: library.isFavorite(favoriteTarget.url),
                       )
                     : null,
                 watched: library.isWatched(channel.url),
                 progress: library.progressFor(channel.url)?.fraction ?? 0,
                 onToggleFavorite: () =>
-                    _persist(library.toggleFavorite(channel)),
+                    _persist(library.toggleFavorite(favoriteTarget)),
                 onMenu: () => _showItemMenu(
                   channel,
+                  favoriteTarget: series,
                   canDismissRecommendation: _recommendedView,
                 ),
                 onArrowRight: sideBySide ? _leaveBrowserForHome : null,
@@ -2749,6 +2802,195 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   );
 
+  /// How far through the stream is, over the controls: the elapsed time, a
+  /// bar to drag, and what is left to run. A live stream has no length to
+  /// measure against, so nothing is shown for one.
+  Widget _playerProgress() {
+    final duration = _playbackController.duration;
+    if (duration <= Duration.zero) return const SizedBox.shrink();
+    final position = _scrubTo ?? _playbackController.position;
+    final shown = position < duration ? position : duration;
+    final fraction = (shown.inMilliseconds / duration.inMilliseconds).clamp(
+      0.0,
+      1.0,
+    );
+    const style = TextStyle(
+      color: Colors.white70,
+      fontSize: 12,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
+    return Padding(
+      padding: const EdgeInsets.only(right: 8, bottom: 4),
+      // The focus stop spans the whole row, clocks included, rather than the
+      // track alone: a direction moves between things that overlap, and the
+      // close button sits out beyond the track's right edge — up from it
+      // found nothing to go to and dropped the focus altogether.
+      child: Focus(
+        focusNode: _playerScrubFocus,
+        onFocusChange: (focused) {
+          // Moving off the bar commits wherever it was left, rather than
+          // abandoning a scrub the viewer meant.
+          if (!focused) _commitScrub();
+          setState(() {});
+        },
+        onKeyEvent: _onScrubKey,
+        child: Row(
+          children: [
+            Text(formatPlaybackTime(shown), style: style),
+            Expanded(
+              // The Slider itself never takes the focus: it would swallow
+              // those keys and step by a size of its own choosing.
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _playerScrubFocus.hasFocus
+                        ? const Color(0xFF8AE8BE)
+                        : Colors.transparent,
+                    width: 2,
+                  ),
+                ),
+                child: ExcludeFocus(
+                  child: SliderTheme(
+                    data: SliderThemeData(
+                      trackHeight: _playerScrubFocus.hasFocus ? 7 : 5,
+                      activeTrackColor: const Color(0xFF8AE8BE),
+                      inactiveTrackColor: Colors.white24,
+                      thumbColor: const Color(0xFF8AE8BE),
+                      overlayColor: const Color(0x338AE8BE),
+                      thumbShape: RoundSliderThumbShape(
+                        enabledThumbRadius: _playerScrubFocus.hasFocus ? 10 : 7,
+                      ),
+                      overlayShape: const RoundSliderOverlayShape(
+                        overlayRadius: 16,
+                      ),
+                      trackShape: const RoundedRectSliderTrackShape(),
+                    ),
+                    child: Slider(
+                      key: const Key('playback-progress'),
+                      value: fraction,
+                      onChanged: (value) {
+                        // Scrubbing keeps the controls up: they must not fade
+                        // out from under the finger holding them.
+                        _showControls();
+                        setState(() => _scrubTo = duration * value);
+                      },
+                      onChangeEnd: (value) {
+                        final target = duration * value;
+                        setState(() => _scrubTo = target);
+                        _scrubCommitTimer?.cancel();
+                        unawaited(_playbackController.seekTo(target));
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Time left rather than the total, which is the number a viewer
+            // deciding whether to carry on is actually after.
+            Text('-${formatPlaybackTime(duration - shown)}', style: style),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Where a drag has taken the bar, held until the player reports arriving
+  /// there. Without it the bar snaps back to the old position for the moment
+  /// the seek takes, which reads as the drag having been refused.
+  Duration? _scrubTo;
+
+  /// A remote scrubs in steps, so the seek waits for the presses to stop
+  /// rather than reopening the stream at every one of them.
+  Timer? _scrubCommitTimer;
+  static const _scrubCommitDelay = Duration(milliseconds: 700);
+
+  /// The button the bar was reached from, so down goes back to it rather
+  /// than to wherever a direction happens to land.
+  FocusNode? _scrubCameFrom;
+
+  /// Up from the buttons goes to the bar. Directional traversal decides by
+  /// what overlaps what, and the close button sits out beyond the track's
+  /// right edge: up from it found nothing and dropped the focus. The row the
+  /// buttons sit in has one thing above it, so this says so outright.
+  KeyEventResult _onControlsKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    if (event.logicalKey != LogicalKeyboardKey.arrowUp) {
+      return KeyEventResult.ignored;
+    }
+    // A live stream has no bar to go up to.
+    if (_playbackController.duration <= Duration.zero) {
+      return KeyEventResult.ignored;
+    }
+    _scrubCameFrom = FocusManager.instance.primaryFocus;
+    _showControls();
+    _playerScrubFocus.requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  /// Left and right on the bar, OK to go there without waiting, and down back
+  /// to the button the bar was reached from.
+  KeyEventResult _onScrubKey(FocusNode node, KeyEvent event) {
+    // Held keys arrive as repeats, which is what scrubbing a long film needs.
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _showControls();
+      (_scrubCameFrom ?? _playerCloseFocus).requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      _nudgeScrub(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      _nudgeScrub(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.select) {
+      if (_scrubTo == null) return KeyEventResult.ignored;
+      _showControls();
+      _commitScrub();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// Moves the bar a step, sized as a hundredth of the stream so crossing a
+  /// film takes the same number of presses whatever its length, and never
+  /// less than fifteen seconds.
+  void _nudgeScrub(int direction) {
+    final duration = _playbackController.duration;
+    if (duration <= Duration.zero) return;
+    final step = Duration(seconds: (duration.inSeconds ~/ 100).clamp(15, 120));
+    var target = (_scrubTo ?? _playbackController.position) + step * direction;
+    if (target < Duration.zero) target = Duration.zero;
+    if (target > duration) target = duration;
+    _showControls();
+    setState(() => _scrubTo = target);
+    _scrubCommitTimer?.cancel();
+    _scrubCommitTimer = Timer(_scrubCommitDelay, _commitScrub);
+  }
+
+  void _commitScrub() {
+    _scrubCommitTimer?.cancel();
+    _scrubCommitTimer = null;
+    final target = _scrubTo;
+    if (target == null) return;
+    unawaited(_playbackController.seekTo(target));
+  }
+
+  void _onPlaybackProgress() {
+    final target = _scrubTo;
+    if (target == null) return;
+    final drift = _playbackController.position - target;
+    if (drift.abs() < const Duration(seconds: 1)) {
+      setState(() => _scrubTo = null);
+    }
+  }
+
   /// Playback fills the screen on every platform. The controls sit over the
   /// video so nothing shrinks the picture, and Back closes the player.
   Widget _fullscreenPlayer() {
@@ -2758,6 +3000,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final favorite = widget.library.isFavorite(favoriteTarget.url);
     return Focus(
       focusNode: _playerFocus,
+      // Focused only on purpose, never by a direction: it covers the screen,
+      // so traversal would land on it rather than on the bar above the
+      // buttons.
+      skipTraversal: true,
       onKeyEvent: (node, event) {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
         final key = event.logicalKey;
@@ -2792,7 +3038,10 @@ class _HomeScreenState extends State<HomeScreen> {
         if (key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight) {
           if (_controlsVisible) {
-            _showControls();
+            // Nothing in the bar holds the focus when it came up without a
+            // key — the player opening, or a tap — so a direction has nothing
+            // to move between. It lands on the buttons first.
+            _showControls(takeFocus: _playerFocus.hasPrimaryFocus);
             return KeyEventResult.ignored;
           }
           unawaited(
@@ -2806,6 +3055,13 @@ class _HomeScreenState extends State<HomeScreen> {
         }
         // The first press after the controls fade only brings them back.
         if (!_controlsVisible) {
+          _showControls(takeFocus: true);
+          return KeyEventResult.handled;
+        }
+        // Controls that came up without a key — a tap, or the player opening —
+        // leave the focus on the player itself, where a direction has nothing
+        // to move between. This puts it on the buttons instead.
+        if (_playerFocus.hasPrimaryFocus) {
           _showControls(takeFocus: true);
           return KeyEventResult.handled;
         }
@@ -2877,143 +3133,172 @@ class _HomeScreenState extends State<HomeScreen> {
             ignoring: !_controlsVisible,
             child: ExcludeFocus(
               excluding: !_controlsVisible,
-              child: AnimatedOpacity(
-                opacity: _controlsVisible ? 1 : 0,
-                duration: const Duration(milliseconds: 220),
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.bottomCenter,
-                      end: Alignment.topCenter,
-                      colors: [Color(0xE6000000), Color(0x00000000)],
+              // The bar and its buttons are a world of their own for the
+              // directional buttons, so a direction can only ever move
+              // between them and never onto the screen behind the player.
+              child: FocusScope(
+                node: _playerControlsScope,
+                child: AnimatedOpacity(
+                  opacity: _controlsVisible ? 1 : 0,
+                  duration: const Duration(milliseconds: 220),
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: [Color(0xE6000000), Color(0x00000000)],
+                      ),
                     ),
-                  ),
-                  child: SafeArea(
-                    top: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 24, 12, 6),
-                      child: AnimatedBuilder(
-                        animation: _playbackController,
-                        builder: (context, _) => Row(
-                          children: [
-                            const Icon(
-                              Icons.play_circle_outline,
-                              color: Color(0xFF8AE8BE),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                channel.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 16,
+                    child: SafeArea(
+                      top: false,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 24, 12, 6),
+                        child: AnimatedBuilder(
+                          animation: _playbackController,
+                          builder: (context, _) => Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _playerProgress(),
+                              Focus(
+                                // Never focused itself: it is here to hear the
+                                // keys its buttons did not use.
+                                canRequestFocus: false,
+                                skipTraversal: true,
+                                onKeyEvent: _onControlsKey,
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.play_circle_outline,
+                                      color: Color(0xFF8AE8BE),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        channel.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 16,
+                                        ),
+                                      ),
+                                    ),
+                                    // Only shown once the display has actually been
+                                    // put into the stream's own refresh rate.
+                                    if (_playbackController.displayMatch !=
+                                        null)
+                                      Padding(
+                                        padding: const EdgeInsets.only(
+                                          left: 10,
+                                          right: 4,
+                                        ),
+                                        child: Text(
+                                          _playbackController.displayMatch!,
+                                          style: const TextStyle(
+                                            color: Colors.white54,
+                                            fontSize: 12,
+                                            letterSpacing: 0.5,
+                                          ),
+                                        ),
+                                      ),
+                                    IconButton(
+                                      tooltip: 'Back 30 seconds',
+                                      onPressed: () => unawaited(
+                                        _playbackController.seekBy(
+                                          const Duration(seconds: -30),
+                                        ),
+                                      ),
+                                      icon: const Icon(Icons.replay_30_rounded),
+                                    ),
+                                    IconButton(
+                                      tooltip: _playbackController.playing
+                                          ? 'Pause'
+                                          : 'Play',
+                                      onPressed: () => unawaited(
+                                        _playbackController.playOrPause(),
+                                      ),
+                                      icon: Icon(
+                                        _playbackController.playing
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Forward 30 seconds',
+                                      onPressed: () => unawaited(
+                                        _playbackController.seekBy(
+                                          const Duration(seconds: 30),
+                                        ),
+                                      ),
+                                      icon: const Icon(
+                                        Icons.forward_30_rounded,
+                                      ),
+                                    ),
+                                    if (_displayRates.length > 1)
+                                      IconButton(
+                                        key: const Key('display-rate'),
+                                        tooltip: 'Display refresh rate',
+                                        onPressed: () =>
+                                            _chooseDisplayRate(channel),
+                                        icon: Icon(
+                                          Icons.display_settings_outlined,
+                                          color:
+                                              widget.library.displayRateFor(
+                                                    channel.url,
+                                                  ) ==
+                                                  null
+                                              ? Colors.white70
+                                              : const Color(0xFF8AE8BE),
+                                        ),
+                                      ),
+                                    IconButton(
+                                      tooltip:
+                                          _playbackController.subtitlesEnabled
+                                          ? 'Turn subtitles off'
+                                          : 'Turn subtitles on',
+                                      onPressed:
+                                          _playbackController.hasSubtitles
+                                          ? () => unawaited(
+                                              _playbackController
+                                                  .toggleSubtitles(),
+                                            )
+                                          : null,
+                                      icon: Icon(
+                                        _playbackController.subtitlesEnabled
+                                            ? Icons.subtitles_rounded
+                                            : Icons.subtitles_off_rounded,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: _favoriteLabel(
+                                        favoriteTarget,
+                                        favorite: favorite,
+                                      ),
+                                      onPressed: () => _persist(
+                                        widget.library.toggleFavorite(
+                                          favoriteTarget,
+                                        ),
+                                      ),
+                                      icon: Icon(
+                                        favorite
+                                            ? Icons.star_rounded
+                                            : Icons.star_outline_rounded,
+                                        color: favorite
+                                            ? const Color(0xFF8AE8BE)
+                                            : Colors.white70,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      focusNode: _playerCloseFocus,
+                                      tooltip: 'Close player',
+                                      onPressed: _closePlayer,
+                                      icon: const Icon(Icons.close),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
-                            // Only shown once the display has actually been
-                            // put into the stream's own refresh rate.
-                            if (_playbackController.displayMatch != null)
-                              Padding(
-                                padding: const EdgeInsets.only(
-                                  left: 10,
-                                  right: 4,
-                                ),
-                                child: Text(
-                                  _playbackController.displayMatch!,
-                                  style: const TextStyle(
-                                    color: Colors.white54,
-                                    fontSize: 12,
-                                    letterSpacing: 0.5,
-                                  ),
-                                ),
-                              ),
-                            IconButton(
-                              tooltip: 'Back 30 seconds',
-                              onPressed: () => unawaited(
-                                _playbackController.seekBy(
-                                  const Duration(seconds: -30),
-                                ),
-                              ),
-                              icon: const Icon(Icons.replay_30_rounded),
-                            ),
-                            IconButton(
-                              tooltip: _playbackController.playing
-                                  ? 'Pause'
-                                  : 'Play',
-                              onPressed: () =>
-                                  unawaited(_playbackController.playOrPause()),
-                              icon: Icon(
-                                _playbackController.playing
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: 'Forward 30 seconds',
-                              onPressed: () => unawaited(
-                                _playbackController.seekBy(
-                                  const Duration(seconds: 30),
-                                ),
-                              ),
-                              icon: const Icon(Icons.forward_30_rounded),
-                            ),
-                            if (_displayRates.length > 1)
-                              IconButton(
-                                key: const Key('display-rate'),
-                                tooltip: 'Display refresh rate',
-                                onPressed: () => _chooseDisplayRate(channel),
-                                icon: Icon(
-                                  Icons.display_settings_outlined,
-                                  color:
-                                      widget.library.displayRateFor(
-                                            channel.url,
-                                          ) ==
-                                          null
-                                      ? Colors.white70
-                                      : const Color(0xFF8AE8BE),
-                                ),
-                              ),
-                            IconButton(
-                              tooltip: _playbackController.subtitlesEnabled
-                                  ? 'Turn subtitles off'
-                                  : 'Turn subtitles on',
-                              onPressed: _playbackController.hasSubtitles
-                                  ? () => unawaited(
-                                      _playbackController.toggleSubtitles(),
-                                    )
-                                  : null,
-                              icon: Icon(
-                                _playbackController.subtitlesEnabled
-                                    ? Icons.subtitles_rounded
-                                    : Icons.subtitles_off_rounded,
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: _favoriteLabel(
-                                favoriteTarget,
-                                favorite: favorite,
-                              ),
-                              onPressed: () => _persist(
-                                widget.library.toggleFavorite(favoriteTarget),
-                              ),
-                              icon: Icon(
-                                favorite
-                                    ? Icons.star_rounded
-                                    : Icons.star_outline_rounded,
-                                color: favorite
-                                    ? const Color(0xFF8AE8BE)
-                                    : Colors.white70,
-                              ),
-                            ),
-                            IconButton(
-                              focusNode: _playerCloseFocus,
-                              tooltip: 'Close player',
-                              onPressed: _closePlayer,
-                              icon: const Icon(Icons.close),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                     ),

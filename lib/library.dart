@@ -8,6 +8,11 @@ import 'xtream_api.dart';
 /// a series moves on to the next episode.
 const watchedFraction = 0.9;
 
+/// How much of an item must be seen before it counts as started, and so before
+/// the In Progress category offers to carry on with it. Below this a viewer
+/// has seen a title card and changed their mind.
+const startedFraction = 0.05;
+
 /// How far through an item the viewer got.
 class WatchProgress {
   const WatchProgress({required this.position, required this.duration});
@@ -298,6 +303,54 @@ class Library extends ChangeNotifier {
   }
 
   WatchProgress? progressFor(String url) => _progress[url];
+
+  /// Films and episodes left part-way through: past [startedFraction] and not
+  /// yet watched. Most recently watched first, since that is the one most
+  /// likely to be carried on with.
+  ///
+  /// Series answer with their episodes rather than themselves — carrying on
+  /// means an episode, not a folder — and only the series that have been
+  /// opened are known, since those are the ones whose episodes were recorded.
+  List<Channel> inProgress(MediaKind kind) {
+    final known = <String, Channel>{};
+    if (kind == MediaKind.series) {
+      for (final episodes in _episodeChannels.values) {
+        for (final episode in episodes) {
+          known[episode.url] = episode;
+        }
+      }
+    } else {
+      for (final channel in channels) {
+        if (channel.kind == kind) known[channel.url] = channel;
+      }
+    }
+    return [
+      for (final url in _progress.keys.toList().reversed)
+        if (_partWatched(url) && known[url] != null) known[url]!,
+    ];
+  }
+
+  bool _partWatched(String url) {
+    final progress = _progress[url];
+    return progress != null &&
+        progress.fraction > startedFraction &&
+        !progress.watched;
+  }
+
+  /// The series an episode came out of, where the episode belongs to one that
+  /// has been opened. Favouriting and the details pane both act on the series
+  /// rather than on the single episode.
+  Channel? seriesForEpisode(String episodeUrl) {
+    for (final entry in _episodeChannels.entries) {
+      if (entry.value.any((episode) => episode.url == episodeUrl)) {
+        for (final channel in channels) {
+          if (channel.url == entry.key) return channel;
+        }
+        return null;
+      }
+    }
+    return null;
+  }
 
   bool isWatched(String url) => _progress[url]?.watched ?? false;
 
