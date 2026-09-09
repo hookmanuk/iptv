@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'channel.dart';
+import 'card_font_size.dart';
 import 'xtream_api.dart';
 
 /// How much of an item must be seen before it counts as watched, and so before
@@ -50,6 +51,20 @@ class WatchProgress {
 class Library extends ChangeNotifier {
   Library(this.preferences) {
     try {
+      for (final kind in MediaKind.values) {
+        final savedCategory = preferences.getStringList(
+          'settings.category.${kind.name}',
+        );
+        if (savedCategory != null) {
+          _lastCategories[kind] = savedCategory.firstOrNull;
+        }
+      }
+      final savedFontSize = preferences.getString(_cardFontSizeKey);
+      cardFontSize =
+          CardFontSize.values
+              .where((size) => size.name == savedFontSize)
+              .firstOrNull ??
+          CardFontSize.medium;
       browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
       showEpisodePlots = preferences.getBool(_showEpisodePlotsKey) ?? false;
       hideWatchedSeries = preferences.getBool(_hideWatchedSeriesKey) ?? false;
@@ -164,6 +179,9 @@ class Library extends ChangeNotifier {
   /// payload. Reordering them must not re-encode and rewrite a catalogue of
   /// tens of thousands of channels on every nudge of an arrow key.
   static const _favoritesKey = 'favorites.v1';
+  static const _cardFontSizeKey = 'settings.cardFontSize';
+  CardFontSize cardFontSize = CardFontSize.medium;
+
   static const _browserOnStartKey = 'settings.browserOnStart';
   static const _showEpisodePlotsKey = 'settings.showEpisodePlots';
   static const _hideWatchedSeriesKey = 'settings.hideWatchedSeries';
@@ -711,6 +729,31 @@ class Library extends ChangeNotifier {
     });
     _pendingProgress = operation.catchError((Object _) {});
     return operation;
+  }
+
+  final Map<MediaKind, String?> _lastCategories = {};
+
+  bool hasSavedCategory(MediaKind kind) => _lastCategories.containsKey(kind);
+  String? savedCategory(MediaKind kind) => _lastCategories[kind];
+
+  Future<void> setCategory(MediaKind kind, String? category) async {
+    _lastCategories[kind] = category;
+    // An empty list means an explicit All choice; a missing key means no
+    // choice has been made yet and the default should be used.
+    if (!await preferences.setStringList('settings.category.${kind.name}', [
+      ?category,
+    ])) {
+      throw StateError('Could not save your category.');
+    }
+  }
+
+  Future<void> setCardFontSize(CardFontSize value) async {
+    if (cardFontSize == value) return;
+    cardFontSize = value;
+    notifyListeners();
+    if (!await preferences.setString(_cardFontSizeKey, value.name)) {
+      throw StateError('Could not save your settings.');
+    }
   }
 
   Future<void> setBrowserOnStart(bool value) async {

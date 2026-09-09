@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'card_font_size.dart';
 import 'library.dart';
 import 'system_channel.dart';
 
@@ -275,6 +276,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _update() async {
     if (_stage == _Stage.downloading || _stage == _Stage.installing) return;
     if (!_canUpdate) return;
+    final pending = _pendingInstall;
+    if (pending != null) {
+      await _install(pending);
+      return;
+    }
     setState(() {
       _stage = _Stage.downloading;
       _progress = 0;
@@ -325,7 +331,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     });
     _revealUpdateStatus();
     final install = widget.installer ?? SystemChannel.installUpdate;
-    final outcome = await install(path);
+    InstallOutcome outcome;
+    try {
+      outcome = await install(path);
+    } catch (_) {
+      outcome = InstallOutcome.failed;
+    }
     if (!mounted) return;
     setState(() {
       _stage = switch (outcome) {
@@ -335,14 +346,14 @@ class _SettingsScreenState extends State<SettingsScreen>
       };
       _message = switch (outcome) {
         InstallOutcome.started =>
-          'Confirm the install when the system asks. If it doesnt ask then try the update again... second time is the charm!',
+          'Confirm the install when the system asks. If no prompt appears, choose Install to open the downloaded update again.',
         InstallOutcome.permissionNeeded =>
           'Allow IPTV to install unknown apps on the settings screen that has '
               'just opened. The install carries on by itself when you come '
               'back.',
         InstallOutcome.failed =>
           'The downloaded update could not be opened. Allow IPTV to install '
-              'unknown apps, then press Try again.',
+              'unknown apps, then press Install to try again.',
       };
     });
     _revealUpdateStatus();
@@ -448,6 +459,25 @@ class _SettingsScreenState extends State<SettingsScreen>
                 ),
               ),
               const Divider(height: 24),
+              DropdownButtonFormField<CardFontSize>(
+                key: const Key('card-font-size'),
+                initialValue: widget.library.cardFontSize,
+                decoration: const InputDecoration(labelText: 'Card font size'),
+                items: [
+                  for (final size in CardFontSize.values)
+                    DropdownMenuItem(value: size, child: Text(size.label)),
+                ],
+                onChanged: (size) {
+                  if (size == null) return;
+                  unawaited(
+                    widget.library
+                        .setCardFontSize(size)
+                        .catchError((Object _) {}),
+                  );
+                  setState(() {});
+                },
+              ),
+              const SizedBox(height: 12),
               SwitchListTile(
                 key: const Key('browser-on-start'),
                 contentPadding: EdgeInsets.zero,
@@ -583,11 +613,9 @@ class _SettingsScreenState extends State<SettingsScreen>
             onPressed: busy ? null : _checkForUpdate,
             child: const Text('Check again'),
           )
-        // The package is already downloaded and only the permission stands
-        // in the way: offer the install itself rather than a download that
-        // would fetch the same release again.
-        else if (_stage == _Stage.waitingForPermission &&
-            _pendingInstall != null)
+        // Reopen the package already downloaded if the installer needs
+        // permission, failed to appear, or was cancelled.
+        else if (!busy && _pendingInstall != null)
           TextButton(
             key: const Key('install-button'),
             autofocus: true,

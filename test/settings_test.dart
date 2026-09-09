@@ -1,3 +1,4 @@
+import 'package:iptv/card_font_size.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -58,6 +59,8 @@ void main() {
     expect(store.browserOnStart, isTrue);
     await openSettings(tester, IptvApp(library: store));
 
+    await tester.ensureVisible(find.byKey(const Key('browser-on-start')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('browser-on-start')));
     await tester.pumpAndSettle();
     expect(store.browserOnStart, isFalse);
@@ -70,6 +73,25 @@ void main() {
 
     // And it is remembered for the next start.
     expect(Library(store.preferences).browserOnStart, isFalse);
+  });
+
+  testWidgets('card font size defaults to medium and remembers every choice', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    expect(store.cardFontSize, CardFontSize.medium);
+    await openSettings(tester, IptvApp(library: store));
+    for (final size in CardFontSize.values) {
+      final field = find.byKey(const Key('card-font-size'));
+      await tester.ensureVisible(field);
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(size.label).last);
+      await tester.pumpAndSettle();
+      expect(store.cardFontSize, size);
+      expect(Library(store.preferences).cardFontSize, size);
+    }
   });
 
   testWidgets('settings shows the version and installs an update', (
@@ -102,6 +124,43 @@ void main() {
     expect(installed, ['/tmp/app-release.apk']);
     expect(find.textContaining('Confirm the install'), findsOneWidget);
   });
+
+  for (final throws in [false, true]) {
+    testWidgets('retry opens the existing APK (installer throws: $throws)', (
+      tester,
+    ) async {
+      var downloads = 0;
+      var installs = 0;
+      await openSettings(
+        tester,
+        IptvApp(
+          library: await makeLibrary(),
+          releaseChecker: newer,
+          updateDownloader: (_, _) async {
+            downloads++;
+            return '/tmp/app-release.apk';
+          },
+          updateInstaller: (path) async {
+            expect(path, '/tmp/app-release.apk');
+            installs++;
+            if (throws && installs == 1) throw StateError('installer failed');
+            return InstallOutcome.started;
+          },
+        ),
+      );
+      await tester.tap(find.byKey(const Key('update-button')));
+      await tester.pumpAndSettle();
+      if (throws) {
+        expect(find.textContaining('could not be opened'), findsOneWidget);
+        expect(find.textContaining('could not be downloaded'), findsNothing);
+      }
+      await tester.tap(find.byKey(const Key('install-button')));
+      await tester.pumpAndSettle();
+      expect(downloads, 1);
+      expect(installs, 2);
+      expect(find.textContaining('Confirm the install'), findsOneWidget);
+    });
+  }
 
   testWidgets('a failed download can be retried', (tester) async {
     var attempts = 0;

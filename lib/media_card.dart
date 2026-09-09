@@ -31,6 +31,7 @@ class MediaCard extends StatefulWidget {
     this.onMoveBy,
     this.icons = true,
     this.scale = 1,
+    this.fontScale = 1,
     this.keyPrefix = 'card',
   });
 
@@ -87,6 +88,7 @@ class MediaCard extends StatefulWidget {
   /// on a card scales with it, so a short window carries smaller cards rather
   /// than the same cards with the poster cropped out of them.
   final double scale;
+  final double fontScale;
 
   /// What the card stands for, in the key its content carries: a favourite,
   /// or one more title from a list.
@@ -140,11 +142,22 @@ class MediaCard extends StatefulWidget {
   /// where there is room for a row and the heading above it, and the same
   /// card in proportion where there is not — a card taller than the screen
   /// would push the heading off the top the moment it took the focus.
+  static double extraCaptionHeight(double fontScale) =>
+      (titleHeight + subtitleSize * subtitleLeading) * (fontScale - 1);
+
+  static double squareHeightFor(double fontScale) =>
+      squareHeight + extraCaptionHeight(fontScale);
+
   static ({double width, double height, double scale}) sizeFor(
-    double viewport,
-  ) {
-    final scale = (viewport * 0.62 / height).clamp(0.45, 1.0) * 0.8;
-    return (width: width * scale, height: height * scale, scale: scale);
+    double viewport, {
+    double fontScale = 1,
+  }) {
+    final scale = (viewport * 0.62 / height).clamp(0.45, 1.0) * 0.9;
+    return (
+      width: width * scale,
+      height: (height + extraCaptionHeight(fontScale)) * scale,
+      scale: scale,
+    );
   }
 
   @override
@@ -345,7 +358,7 @@ class _MediaCardState extends State<MediaCard> {
               // beside it holds them lower. A shorter name sits in the middle
               // of the space rather than at the top of it.
               SizedBox(
-                height: MediaCard.titleHeight * widget.scale,
+                height: MediaCard.titleHeight * widget.scale * widget.fontScale,
                 child: Center(
                   child: Text(
                     channel.name,
@@ -353,7 +366,8 @@ class _MediaCardState extends State<MediaCard> {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: MediaCard.titleSize * widget.scale,
+                      fontSize:
+                          MediaCard.titleSize * widget.scale * widget.fontScale,
                       height: MediaCard.titleLeading,
                       fontWeight: _focused ? FontWeight.w700 : FontWeight.w500,
                     ),
@@ -366,7 +380,8 @@ class _MediaCardState extends State<MediaCard> {
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: MediaCard.subtitleSize * widget.scale,
+                  fontSize:
+                      MediaCard.subtitleSize * widget.scale * widget.fontScale,
                   height: MediaCard.subtitleLeading,
                   color: Colors.white60,
                 ),
@@ -392,7 +407,7 @@ class _MediaCardState extends State<MediaCard> {
                         Text(
                           formatRating(rating),
                           style: TextStyle(
-                            fontSize: 16 * widget.scale,
+                            fontSize: 16 * widget.scale * widget.fontScale,
                             fontWeight: FontWeight.w600,
                             color: colors.primary,
                           ),
@@ -400,11 +415,15 @@ class _MediaCardState extends State<MediaCard> {
                       ],
                       if (widget.watchLabel case final label?) ...[
                         if (rating != null) SizedBox(width: 12 * widget.scale),
-                        Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 16 * widget.scale,
-                            color: Colors.white60,
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16 * widget.scale * widget.fontScale,
+                              color: Colors.white60,
+                            ),
                           ),
                         ),
                       ],

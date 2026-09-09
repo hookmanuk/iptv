@@ -311,8 +311,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final _browserRegion = FocusNode(debugLabel: 'browser', skipTraversal: true)
     ..canRequestFocus = false;
 
-  /// The title bar, marked so it can be held out of reach while Up is being
-  /// held down, and so an empty list can still be left through it.
+  /// The toolbar is also a focus destination when a list is empty.
   final _headerRegion = FocusNode(debugLabel: 'title bar', skipTraversal: true)
     ..canRequestFocus = false;
 
@@ -322,16 +321,6 @@ class _HomeScreenState extends State<HomeScreen> {
     debugLabel: 'kind switch',
     skipTraversal: true,
   )..canRequestFocus = false;
-
-  /// Holding Up runs the highlight to the top of a list, and letting it carry
-  /// straight on into the title bar overshoots the Live/Movies/TV switch most
-  /// viewers were heading for. The bar is shut off for as long as Up keeps
-  /// arriving, and stays shut until the button has been released and settled,
-  /// so reaching it takes a fresh press.
-  static const _headerHoldGap = Duration(milliseconds: 250);
-  static const _headerSettle = Duration(milliseconds: 450);
-  Timer? _headerTimer;
-  DateTime? _lastUpAt;
 
   /// The last control focused inside each region, so leaving and returning
   /// lands where the user left off.
@@ -520,7 +509,6 @@ class _HomeScreenState extends State<HomeScreen> {
         RecommendationSort.newest;
     FocusManager.instance.addListener(_trackFocus);
     _playbackController.addListener(_onPlaybackProgress);
-    HardwareKeyboard.instance.addHandler(_guardHeader);
     // The channel list opens with the app, and takes the focus, unless the
     // viewer has turned that off in Settings.
     _browserOpen =
@@ -540,7 +528,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // Trending is the catalogue most worth opening on, so it is the category
     // each of the on-demand lists starts in.
     _group = _defaultGroup;
-    if (_group == _trendingGroup) unawaited(_loadTrending(_kind));
+    unawaited(_loadSelectedGroup());
     // The home screen shows every one of these lists at once, so they are
     // asked for as the app comes up rather than when one is chosen.
     _primeHomeRows();
@@ -552,11 +540,9 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_trackFocus);
-    HardwareKeyboard.instance.removeHandler(_guardHeader);
     _search.dispose();
     _homeRegion.dispose();
     _browserRegion.dispose();
-    _headerTimer?.cancel();
     _headerRegion.dispose();
     _kindSwitchRegion.dispose();
     _firstRowFocus.dispose();
@@ -713,38 +699,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// Watches Up on its way down the focus chain, so a held button cannot run
-  /// the highlight out of the top of a list and on into the title bar.
-  /// Reads the key before the focus manager gets it, so the bar is already
-  /// shut off by the time the press is turned into a move. Nothing is
-  /// consumed: every handler here reports the event as still unhandled.
-  bool _guardHeader(KeyEvent event) {
-    if (event is KeyUpEvent || event.logicalKey != LogicalKeyboardKey.arrowUp) {
-      return false;
-    }
-    final now = DateTime.now();
-    final previous = _lastUpAt;
-    _lastUpAt = now;
-    // A held button arrives as repeats on most remotes and as a stream of
-    // separate presses on the rest. Either way the viewer is running up the
-    // list rather than aiming at the title bar.
-    final held =
-        event is KeyRepeatEvent ||
-        (previous != null && now.difference(previous) < _headerHoldGap);
-    // Shutting the bar off while the focus is already inside it would drop
-    // the focus altogether.
-    final inHeader =
-        FocusManager.instance.primaryFocus?.ancestors.contains(_headerRegion) ??
-        false;
-    if (!held || inHeader) return false;
-    _headerRegion.descendantsAreFocusable = false;
-    _headerTimer?.cancel();
-    _headerTimer = Timer(_headerSettle, () {
-      _headerRegion.descendantsAreFocusable = true;
-    });
-    return false;
-  }
-
   /// The first control inside [region] that a remote can reach. Walked here
   /// rather than read from traversalDescendants, which is empty for a node
   /// that cannot take the focus itself — which every region here is.
@@ -780,6 +734,7 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _browserOpen = open;
       if (open) {
+        _group = _defaultGroup;
         _endReorder();
         _markBrowserRestore();
       }
@@ -790,6 +745,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _openRequested = null;
       }
     });
+    if (open) unawaited(_loadSelectedGroup());
     // The newly shown region has to build before it can take focus.
     _afterFrame(() {
       if (!mounted) return;
@@ -1735,8 +1691,8 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
       setState(() {
         _selected = null;
-        _group = null;
         _kind = MediaKind.live;
+        _group = _defaultGroup;
         _closeSeries();
         _endReorder();
         _search.clear();
@@ -1769,8 +1725,8 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _busy = true;
         _selected = null;
-        _group = null;
         _kind = MediaKind.live;
+        _group = _defaultGroup;
         _closeSeries();
         _endReorder();
         _search.clear();
@@ -1823,7 +1779,7 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _selected = channel;
         _kind = MediaKind.live;
-        _group = null;
+        _group = _defaultGroup;
         _closeSeries();
         _endReorder();
         _search.clear();
@@ -1831,7 +1787,24 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _handleBack() {
+  /// Capture the screen that owns this callback. A delayed notification from
+  /// playback must never become an exit request after playback has closed.
+  PopInvokedWithResultCallback<Object?> _backCallback() {
+    final fromHome =
+        _selected == null &&
+        _detail == null &&
+        _series == null &&
+        !_browserOpen &&
+        !_reordering &&
+        _moving == null;
+    return (didPop, result) {
+      if (!didPop && ModalRoute.of(context)?.isCurrent == true) {
+        _handleBack(allowExit: fromHome);
+      }
+    };
+  }
+
+  void _handleBack({bool allowExit = false}) {
     final closed = _playerClosedAt;
     if (_selected == null &&
         closed != null &&
@@ -1853,7 +1826,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _closeSeriesAndRestore();
     } else if (_browserOpen) {
       _setBrowserOpen(false);
-    } else {
+    } else if (allowExit) {
       unawaited(_confirmExit());
     }
   }
@@ -1888,9 +1861,7 @@ class _HomeScreenState extends State<HomeScreen> {
     builder: (context, _) => PopScope(
       // Every Back is handled so the root screen can require confirmation.
       canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _handleBack();
-      },
+      onPopInvokedWithResult: _backCallback(),
       // The group spans the app bar as well as the body, so the directional
       // buttons can reach the title bar controls from the content below.
       child: FocusTraversalGroup(
@@ -2259,8 +2230,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// since that is about everyone, and recommendations after, since those are
   /// about them.
   Widget _homeRows() => LayoutBuilder(
-    builder: (context, constraints) =>
-        _homeRowsAt(MediaCard.sizeFor(constraints.maxHeight)),
+    builder: (context, constraints) => _homeRowsAt(
+      MediaCard.sizeFor(
+        constraints.maxHeight,
+        fontScale: widget.library.cardFontSize.scale,
+      ),
+    ),
   );
 
   /// The rows at the card size this screen can carry.
@@ -2471,6 +2446,14 @@ class _HomeScreenState extends State<HomeScreen> {
                                 height: _headerButtonHeight,
                                 child: OutlinedButton(
                                   key: const Key('browser-toggle'),
+                                  onFocusChange: (focused) {
+                                    if (!focused) return;
+                                    _afterFrame(() {
+                                      if (mounted && _homeScroll.hasClients) {
+                                        _homeScroll.jumpTo(0);
+                                      }
+                                    });
+                                  },
                                   style: _outlineButton(context),
                                   onPressed: () =>
                                       _setBrowserOpen(true, toCategory: true),
@@ -2540,7 +2523,10 @@ class _HomeScreenState extends State<HomeScreen> {
     onRetry: row.onRetry,
     // A live channel's badge is square, so the favourites row is as short as
     // that leaves it rather than as tall as a poster.
-    height: row.favorites ? MediaCard.squareHeight * card.scale : card.height,
+    height: row.favorites
+        ? MediaCard.squareHeightFor(widget.library.cardFontSize.scale) *
+              card.scale
+        : card.height,
     itemCount: row.items.length,
     itemBuilder: (context, index) => SizedBox(
       width: card.width,
@@ -2592,6 +2578,7 @@ class _HomeScreenState extends State<HomeScreen> {
       keyPrefix: 'favorite',
       channel: channel,
       scale: scale,
+      fontScale: widget.library.cardFontSize.scale,
       // Every card in this row is a favourite, so a star on one would only
       // say what the heading above it says. The menu still takes it off.
       icons: false,
@@ -2630,6 +2617,7 @@ class _HomeScreenState extends State<HomeScreen> {
       key: ValueKey(channel.url),
       channel: channel,
       scale: scale,
+      fontScale: library.cardFontSize.scale,
       // An episode on its own says little: the series it came out of is what
       // tells one "Episode 3" from another. A series keeps its genre here;
       // how far through it is belongs with the rating in the status row.
@@ -2826,9 +2814,7 @@ class _HomeScreenState extends State<HomeScreen> {
               _group = _defaultGroup;
               _closeSeries();
             });
-            if (_group == _trendingGroup) {
-              unawaited(_selectGroup(_trendingGroup));
-            }
+            unawaited(_loadSelectedGroup());
           },
         ),
       ),
@@ -2855,10 +2841,52 @@ class _HomeScreenState extends State<HomeScreen> {
       widget.tmdbCredentials.configured ||
       TmdbApi.configured;
 
-  /// The category a catalogue opens in. Live channels have no TMDB equivalent,
-  /// so they still open on everything they have.
-  String? get _defaultGroup =>
-      _trendingAvailable && _kind != MediaKind.live ? _trendingGroup : null;
+  /// Restore each catalogue independently, falling back if its provider no
+  /// longer carries the remembered category.
+  String? get _defaultGroup {
+    final library = widget.library;
+    final groups = library
+        .channelsOfKind(_kind)
+        .map((channel) => channel.group)
+        .toSet();
+    if (library.hasSavedCategory(_kind)) {
+      final saved = library.savedCategory(_kind);
+      if (saved == null ||
+          groups.contains(saved) ||
+          (_kind != MediaKind.live &&
+              (saved == _inProgressGroup || saved == _recommendedGroup)) ||
+          (_kind == MediaKind.movie &&
+              saved == _recommendedDocumentariesGroup) ||
+          (_kind != MediaKind.live &&
+              _trendingAvailable &&
+              saved == _trendingGroup)) {
+        return saved;
+      }
+    }
+    if (_kind == MediaKind.live) {
+      final exact = groups
+          .where((group) => group.trim().toLowerCase() == 'premier league')
+          .firstOrNull;
+      return exact ??
+          groups
+              .where(
+                (group) => RegExp(
+                  r'\bpremier league\b',
+                  caseSensitive: false,
+                ).hasMatch(group),
+              )
+              .firstOrNull;
+    }
+    return _trendingAvailable ? _trendingGroup : null;
+  }
+
+  Future<void> _loadSelectedGroup() async {
+    if (_trendingView && !_trending.containsKey(_kind)) {
+      await _loadTrending(_kind);
+    } else if (_recommendedView) {
+      await _recommendations.load(_scope);
+    }
+  }
 
   bool get _trendingView => _group == _trendingGroup;
 
@@ -2879,12 +2907,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _selectGroup(String? group) async {
     setState(() => _group = group);
-    if (group == _trendingGroup && !_trending.containsKey(_kind)) {
-      await _loadTrending(_kind);
-    } else if (group == _recommendedGroup ||
-        group == _recommendedDocumentariesGroup) {
-      await _recommendations.load(_scope);
-    }
+    unawaited(
+      widget.library.setCategory(_kind, group).catchError((Object _) {}),
+    );
+    await _loadSelectedGroup();
   }
 
   Future<void> _loadTrending(MediaKind kind) async {
@@ -3830,7 +3856,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (key == LogicalKeyboardKey.escape ||
             key == LogicalKeyboardKey.goBack ||
             key == LogicalKeyboardKey.browserBack) {
-          _closePlayer();
+          _handleBack();
           return KeyEventResult.handled;
         }
         // OK on a failed stream tries it again, wherever focus happens to be.

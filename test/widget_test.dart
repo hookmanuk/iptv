@@ -292,9 +292,7 @@ void main() {
     expect(focusedInside(const Key('kind-switch')), isTrue);
   });
 
-  testWidgets('a held Up stops at the rows, not in the heading', (
-    tester,
-  ) async {
+  testWidgets('a held Up can reach the toolbar', (tester) async {
     final store = await library();
     const news = Channel(name: 'News', url: 'https://example.com/news');
     const film = Channel(
@@ -324,22 +322,21 @@ void main() {
     ).requestFocus();
     await tester.pumpAndSettle();
 
-    // Held down, so every press lands within a few milliseconds of the last.
+    var reachedToolbar = false;
     for (var press = 0; press < 8; press++) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-      await tester.pump();
+      await tester.pumpAndSettle();
+      reachedToolbar |= focusedInside(const Key('browser-toggle'));
+      if (focusedInside(const Key('browser-toggle'))) {
+        expect(
+          Scrollable.of(
+            tester.element(find.byKey(const Key('browser-toggle'))),
+          ).position.pixels,
+          0,
+        );
+      }
     }
-    expect(focusedInside(const Key('browser-toggle')), isFalse);
-
-    // Released and settled — real time has to pass, since that is what tells
-    // a hold from a press — and the heading is a press away again.
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 500)),
-    );
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pumpAndSettle();
-    expect(focusedInside(const Key('browser-toggle')), isTrue);
+    expect(reachedToolbar, isTrue);
   });
 
   testWidgets('populated library fits a short landscape window', (
@@ -486,6 +483,60 @@ void main() {
     }
     expect(reachedHeading, isTrue);
   });
+
+  for (final systemBack in [true, false]) {
+    testWidgets(
+      'Back from playback returns home without exit (system: $systemBack)',
+      (tester) async {
+        final store = await library();
+        const news = Channel(name: 'News', url: 'https://example.com/news');
+        await store.replace(const [news], 'Playlist');
+        await store.toggleFavorite(news);
+        await tester.pumpWidget(
+          IptvApp(
+            library: store,
+            playbackBuilder: (_) => const SizedBox(key: Key('test-player')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('favorite-https://example.com/news')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('test-player')), findsOneWidget);
+        final playbackBack = tester
+            .widget<PopScope>(
+              find.byWidgetPredicate((widget) => widget is PopScope),
+            )
+            .onPopInvokedWithResult!;
+        if (systemBack) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        }
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('test-player')), findsNothing);
+        expect(find.text('Exit IPTV?'), findsNothing);
+        expect(find.byKey(const Key('browser-toggle')), findsOneWidget);
+
+        // A delayed callback still belongs to playback, even after the short
+        // remote repeat guard has expired.
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 800)),
+        );
+        playbackBack(false, null);
+        await tester.pumpAndSettle();
+        expect(find.text('Exit IPTV?'), findsNothing);
+
+        // A new Back from the actual homepage is allowed to ask about exit.
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Exit IPTV?'), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+      },
+    );
+  }
 
   testWidgets('Back on the home screen asks before exiting', (tester) async {
     final store = await library();
