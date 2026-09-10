@@ -21,6 +21,7 @@ class MediaCard extends StatefulWidget {
     this.onMenu,
     this.onLeftEdge,
     this.onRightEdge,
+    this.onArrowUp,
     this.onArrowDown,
     this.subtitle,
     this.watchLabel,
@@ -56,8 +57,12 @@ class MediaCard extends StatefulWidget {
   /// down to the row below, which is not what right means.
   final VoidCallback? onRightEdge;
 
-  /// Supplied to every card in the final home-screen row, where Down should
-  /// stop instead of escaping into the catalogue sidebar beside the rows.
+  /// Supplied to every card on the home screen: Up leaves this row for the
+  /// row above rather than for whichever card happens to sit over this one.
+  final VoidCallback? onArrowUp;
+
+  /// The same for Down, and what stops the highlight escaping into the
+  /// catalogue sidebar from the final row, where it is given an empty answer.
   final VoidCallback? onArrowDown;
 
   /// Written under the name in place of the category — the series an episode
@@ -229,6 +234,10 @@ class _MediaCardState extends State<MediaCard> {
     }
     if (key == LogicalKeyboardKey.arrowRight && widget.onRightEdge != null) {
       widget.onRightEdge!();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp && widget.onArrowUp != null) {
+      widget.onArrowUp!();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown && widget.onArrowDown != null) {

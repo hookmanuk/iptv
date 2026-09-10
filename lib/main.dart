@@ -400,6 +400,30 @@ class _HomeScreenState extends State<HomeScreen> {
   ScrollController _rowScroll(String key) =>
       _rowScrolls.putIfAbsent(key, ScrollController.new);
 
+  /// Each home row is marked as a region of its own, so that stepping between
+  /// rows can hand the highlight to the row's first card rather than to
+  /// whichever card the plain directional move finds under the old one.
+  final _rowRegions = <String, FocusNode>{};
+
+  FocusNode _rowRegion(String key) => _rowRegions.putIfAbsent(
+    key,
+    () =>
+        FocusNode(debugLabel: 'row $key', skipTraversal: true)
+          ..canRequestFocus = false,
+  );
+
+  /// Puts the highlight on the head of [key]'s row. The row is a lazy list,
+  /// so it is wound back first: that is what builds the card about to be
+  /// focused, where the row had been run along and left further down it.
+  void _focusRowStart(String key) {
+    _jumpTo(_rowScrolls[key], 0);
+    // The card builds during the scroll, so focus waits for the next frame.
+    _afterFrame(() {
+      if (!mounted) return;
+      _firstFocusable(_rowRegion(key))?.requestFocus();
+    });
+  }
+
   RowBounce _rowBounce(String key) =>
       _rowBounces.putIfAbsent(key, RowBounce.new);
 
@@ -551,6 +575,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _categoryFocus.dispose();
     _episodeScroll.dispose();
     _homeScroll.dispose();
+    for (final region in _rowRegions.values) {
+      region.dispose();
+    }
     for (final controller in _rowScrolls.values) {
       controller.dispose();
     }
@@ -2268,6 +2295,22 @@ class _HomeScreenState extends State<HomeScreen> {
     // first row that has anything to open.
     final firstFilled = rows.indexWhere((row) => row.items.isNotEmpty);
     final lastFilled = rows.lastIndexWhere((row) => row.items.isNotEmpty);
+    // The row Up or Down from [from] should land on, or null where the plain
+    // directional move should stand: a row that is still loading is stepped
+    // over as if it were not there, but one offering a Try again or the
+    // invitation to star something is a destination in its own right, and
+    // skipping past it would put those out of a remote's reach.
+    String? neighbour(int from, int step) {
+      for (var i = from + step; i >= 0 && i < rows.length; i += step) {
+        final row = rows[i];
+        if (row.items.isNotEmpty) return row.title;
+        if (row.onRetry != null || (row.favorites && row.message == null)) {
+          return null;
+        }
+      }
+      return null;
+    }
+
     return CustomScrollView(
       controller: _homeScroll,
       slivers: [
@@ -2290,6 +2333,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   _restoreHomeUrl == null,
               nothingToOpen: firstFilled < 0 && !_browserOpen,
               stopDown: index == lastFilled,
+              upRow: neighbour(index, -1),
+              downRow: neighbour(index, 1),
             ),
           ),
         const SliverToBoxAdapter(child: SizedBox(height: 24)),
@@ -2537,47 +2582,56 @@ class _HomeScreenState extends State<HomeScreen> {
     required bool autofocusFirst,
     required bool nothingToOpen,
     required bool stopDown,
-  }) => MediaRow(
-    title: row.title,
-    controller: _rowScroll(row.title),
-    bounce: _rowBounce(row.title),
-    loading: row.loading,
-    message: row.message,
-    onRetry: row.onRetry,
-    // A live channel's badge is square, so the favourites row is as short as
-    // that leaves it rather than as tall as a poster.
-    height: row.favorites
-        ? MediaCard.squareHeightFor(widget.library.cardFontSize.scale) *
-              card.scale
-        : card.height,
-    itemCount: row.items.length,
-    itemBuilder: (context, index) => SizedBox(
-      width: card.width,
-      child: row.favorites
-          ? _favoriteCard(
-              row.items,
-              index,
-              rowIndex: rowIndex,
-              rowKey: row.title,
-              scale: card.scale,
-              autofocus: autofocusFirst,
-              stopDown: stopDown,
-            )
-          : _mediaCard(
-              row,
-              index,
-              rowIndex: rowIndex,
-              scale: card.scale,
-              autofocus: autofocusFirst,
-              stopDown: stopDown,
-            ),
+    required String? upRow,
+    required String? downRow,
+  }) => Focus(
+    focusNode: _rowRegion(row.title),
+    child: MediaRow(
+      title: row.title,
+      controller: _rowScroll(row.title),
+      bounce: _rowBounce(row.title),
+      loading: row.loading,
+      message: row.message,
+      onRetry: row.onRetry,
+      // A live channel's badge is square, so the favourites row is as short as
+      // that leaves it rather than as tall as a poster.
+      height: row.favorites
+          ? MediaCard.squareHeightFor(widget.library.cardFontSize.scale) *
+                card.scale
+          : card.height,
+      itemCount: row.items.length,
+      itemBuilder: (context, index) => SizedBox(
+        width: card.width,
+        child: row.favorites
+            ? _favoriteCard(
+                row.items,
+                index,
+                rowIndex: rowIndex,
+                rowKey: row.title,
+                scale: card.scale,
+                autofocus: autofocusFirst,
+                stopDown: stopDown,
+                upRow: upRow,
+                downRow: downRow,
+              )
+            : _mediaCard(
+                row,
+                index,
+                rowIndex: rowIndex,
+                scale: card.scale,
+                autofocus: autofocusFirst,
+                stopDown: stopDown,
+                upRow: upRow,
+                downRow: downRow,
+              ),
+      ),
+      // Nothing starred at all: the row says what favourites are for, and
+      // offers the catalogue to start from. It only asks for the focus where
+      // no other row has anything to take it.
+      child: row.favorites && row.items.isEmpty && row.message == null
+          ? SizedBox(height: 360, child: _noFavorites(autofocus: nothingToOpen))
+          : null,
     ),
-    // Nothing starred at all: the row says what favourites are for, and
-    // offers the catalogue to start from. It only asks for the focus where
-    // no other row has anything to take it.
-    child: row.favorites && row.items.isEmpty && row.message == null
-        ? SizedBox(height: 360, child: _noFavorites(autofocus: nothingToOpen))
-        : null,
   );
 
   /// A favourite, drawn as one more card so that every row on the home screen
@@ -2594,6 +2648,8 @@ class _HomeScreenState extends State<HomeScreen> {
     required double scale,
     required bool autofocus,
     required bool stopDown,
+    required String? upRow,
+    required String? downRow,
   }) {
     final channel = favorites[index];
     return MediaCard(
@@ -2613,7 +2669,12 @@ class _HomeScreenState extends State<HomeScreen> {
       onRightEdge: index == favorites.length - 1
           ? _rowBounce(rowKey).bounce
           : null,
-      onArrowDown: stopDown ? () {} : null,
+      onArrowUp: upRow == null ? null : () => _focusRowStart(upRow),
+      // Down from the final row has nowhere to go, and is answered with
+      // nothing rather than left to escape into the catalogue beside it.
+      onArrowDown: stopDown
+          ? () {}
+          : (downRow == null ? null : () => _focusRowStart(downRow)),
       onMoveBy: (delta) => _moveFavorite(index, index + delta),
       onPlay: () => _openFromHome(channel, row: rowIndex, rowKey: rowKey),
       onMenu: () => _showItemMenu(channel, canReorder: true),
@@ -2627,6 +2688,8 @@ class _HomeScreenState extends State<HomeScreen> {
     required double scale,
     required bool autofocus,
     required bool stopDown,
+    required String? upRow,
+    required String? downRow,
   }) {
     final library = widget.library;
     final channel = _scoredIn(row.items[index], row.scope);
@@ -2657,7 +2720,10 @@ class _HomeScreenState extends State<HomeScreen> {
       onRightEdge: index == row.items.length - 1
           ? _rowBounce(row.title).bounce
           : null,
-      onArrowDown: stopDown ? () {} : null,
+      onArrowUp: upRow == null ? null : () => _focusRowStart(upRow),
+      onArrowDown: stopDown
+          ? () {}
+          : (downRow == null ? null : () => _focusRowStart(downRow)),
       onPlay: () => _openFromHome(channel, row: rowIndex, rowKey: row.title),
       onMenu: () => _showItemMenu(
         channel,

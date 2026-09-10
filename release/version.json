@@ -1,5 +1,5 @@
 {
-    "version": "0.5.21",
-    "build": 47,
-    "notes": "Homepage redesign, new features, and bug fixes."
+    "version": "0.5.23",
+    "build": 49,
+    "notes": "TV list sorted, homepage row navigation fixed."
 }

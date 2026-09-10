@@ -437,6 +437,73 @@ void main() {
     expect(FocusManager.instance.primaryFocus, same(focused));
   });
 
+  testWidgets('stepping between home rows lands on the first card', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.markWatched(seedFilm.url);
+    await store.markWatched(seedDocumentary.url);
+    // Two films left part-way through, so In Progress is a row that can be
+    // run along rather than one card wide.
+    for (final started in [film, documentary]) {
+      await store.recordProgress(
+        started.url,
+        const Duration(minutes: 20),
+        const Duration(hours: 1),
+      );
+    }
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    String? focusedRow() => FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<MediaRow>()
+        ?.title;
+    Key? focusedCard() => FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<MediaCard>()
+        ?.key;
+    // The rows below the fold are built but not painted, so the offstage
+    // cards count here as they do everywhere else on this screen.
+    Key? firstCardIn(String title) => tester
+        .widgetList<MediaCard>(
+          find.descendant(
+            of: find.ancestor(
+              of: rowTitled(title),
+              matching: find.byType(MediaRow),
+            ),
+            matching: find.byType(MediaCard, skipOffstage: false),
+            skipOffstage: false,
+          ),
+        )
+        .first
+        .key;
+
+    // Follow the same route a remote would, down to a row with more than one
+    // card in it, then along that row so the highlight is off its head.
+    for (var i = 0; focusedRow() != 'IN PROGRESS'; i++) {
+      expect(i, lessThan(12), reason: 'never reached IN PROGRESS');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(focusedCard(), isNot(firstCardIn('IN PROGRESS')));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    final below = focusedRow();
+    expect(below, isNot('IN PROGRESS'));
+    expect(focusedCard(), firstCardIn(below!));
+
+    // And back up, where the row was left part-way along.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(focusedRow(), 'IN PROGRESS');
+    expect(focusedCard(), firstCardIn('IN PROGRESS'));
+  });
+
   testWidgets('home cards omit the redundant media-kind icon', (tester) async {
     matchOnThisIsolate();
     final store = await libraryWith();

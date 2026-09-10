@@ -618,7 +618,11 @@ class XtreamApi {
     dynamic seriesResponse,
   ) {
     final categories = _categories(categoryResponse);
-    final channels = <Channel>[];
+    // Series rows date themselves with `last_modified` rather than the films'
+    // `added`, so newest additions can lead the list the same way. The
+    // provider's own position is kept as a tie-break, since Dart's sort is
+    // not stable.
+    final dated = <(int added, int position, Channel channel)>[];
     final seen = <String>{};
     for (final item in _list(seriesResponse)) {
       if (item is! Map) continue;
@@ -627,7 +631,10 @@ class XtreamApi {
         continue;
       }
       final name = item['name']?.toString().trim() ?? '';
-      channels.add(
+      final added = _seriesAdded(item);
+      dated.add((
+        added,
+        dated.length,
         Channel(
           // A series is a folder, not a stream. This URL identifies it for
           // favourites and storage; episodes carry the playable URLs.
@@ -639,9 +646,32 @@ class XtreamApi {
           seriesId: id,
           metadata: _catalogueMetadata(item),
         ),
-      );
+      ));
     }
-    return channels;
+    // Newest first. Series with no date sort last, keeping provider order.
+    dated.sort((a, b) {
+      final byDate = b.$1.compareTo(a.$1);
+      return byDate != 0 ? byDate : a.$2.compareTo(b.$2);
+    });
+    return [for (final (_, _, channel) in dated) channel];
+  }
+
+  /// When a series reached the provider's catalogue.
+  ///
+  /// Panels disagree on the spelling and the scale: most stamp series with
+  /// `last_modified`, some copy the films' `added`, and a few report an ISO
+  /// date instead of a Unix timestamp. Whatever is found is normalised to
+  /// seconds so one comparison orders the whole list.
+  static int _seriesAdded(Map<dynamic, dynamic> item) {
+    for (final key in const ['last_modified', 'added']) {
+      final raw = item[key]?.toString().trim() ?? '';
+      if (raw.isEmpty) continue;
+      final seconds = int.tryParse(raw);
+      if (seconds != null) return seconds;
+      final parsed = DateTime.tryParse(raw);
+      if (parsed != null) return parsed.millisecondsSinceEpoch ~/ 1000;
+    }
+    return 0;
   }
 
   /// The facts a film or series list already carries, so a row can show them
