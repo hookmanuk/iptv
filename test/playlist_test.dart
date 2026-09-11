@@ -15,6 +15,27 @@ void main() {
     expect(formatReleaseDate(''), '');
   });
 
+  test('formats a card date, with the year only where it differs', () {
+    final now = DateTime(2026, 9, 20);
+    expect(formatCardDate(DateTime(2026, 9, 9), now: now), '9th Sept');
+    expect(formatCardDate(DateTime(2025, 9, 9), now: now), '9th Sept 2025');
+    // The ordinal each day takes, teens included.
+    expect(formatCardDate(DateTime(2026, 1, 1), now: now), '1st Jan');
+    expect(formatCardDate(DateTime(2026, 2, 2), now: now), '2nd Feb');
+    expect(formatCardDate(DateTime(2026, 3, 3), now: now), '3rd Mar');
+    expect(formatCardDate(DateTime(2026, 4, 4), now: now), '4th Apr');
+    expect(formatCardDate(DateTime(2026, 5, 11), now: now), '11th May');
+    expect(formatCardDate(DateTime(2026, 6, 12), now: now), '12th Jun');
+    expect(formatCardDate(DateTime(2026, 7, 13), now: now), '13th Jul');
+    expect(formatCardDate(DateTime(2026, 8, 21), now: now), '21st Aug');
+    expect(formatCardDate(DateTime(2026, 12, 31), now: now), '31st Dec');
+    // Midnight UTC keeps its own day, as a release date does.
+    expect(
+      formatCardDate(DateTime.utc(2026, 10, 23), now: now),
+      '23rd Oct',
+    );
+  });
+
   test('parses quoted commas, groups, logos, relative streams and headers', () {
     final channels = parseM3u('''
 #EXTM3U

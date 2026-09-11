@@ -320,6 +320,52 @@ void main() {
     );
   });
 
+  testWidgets('an in-progress series card says when it last aired', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    // Dated in this year, so the card writes the day and month alone.
+    final aired = '${DateTime.now().year}-09-09';
+    await store.rememberSeriesEpisodes(seriesChannel.url, [
+      episode,
+      Channel(
+        name: secondEpisode.name,
+        url: secondEpisode.url,
+        group: secondEpisode.group,
+        kind: secondEpisode.kind,
+        metadata: {...secondEpisode.metadata, 'released': aired},
+      ),
+    ]);
+    await store.markWatched(episode.url);
+    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    final seriesCard = find.descendant(
+      of: find.ancestor(
+        of: rowTitled('IN PROGRESS'),
+        matching: find.byType(MediaRow),
+      ),
+      matching: find.byKey(ValueKey('card-${seriesChannel.url}')),
+    );
+    // The queue asks what there is new to carry on with, so the card answers
+    // with its newest episode rather than with its category.
+    expect(
+      find.descendant(
+        of: seriesCard,
+        matching: find.textContaining('Newest Episode 9th Sept'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: seriesCard, matching: find.text('Comedy')),
+      findsNothing,
+    );
+  });
+
   testWidgets('Browse All opens the sidebar and the close button hides it', (
     tester,
   ) async {

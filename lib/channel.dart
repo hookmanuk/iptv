@@ -181,6 +181,51 @@ String formatReleaseDate(String released) {
   return '$day ${_monthNames[parsed.month - 1]} ${parsed.year}';
 }
 
+/// The months as a card writes them, where September keeps its fourth letter:
+/// `Sept` is how the month is usually shortened in running text, which a
+/// card's caption reads as.
+const _cardMonthNames = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sept',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/// A date for a card's caption, as `9th Sept`. The year is written as well
+/// where it is not this one, so an episode from years back is not read as one
+/// from this autumn.
+///
+/// The date's own fields are used rather than a local-time conversion, as
+/// [formatReleaseDate] does and for the same reason: a date stamped midnight
+/// UTC would otherwise slip back a day for anyone west of it.
+String formatCardDate(DateTime date, {DateTime? now}) {
+  final year = (now ?? DateTime.now()).year == date.year
+      ? ''
+      : ' ${date.year}';
+  return '${date.day}${_ordinalSuffix(date.day)} '
+      '${_cardMonthNames[date.month - 1]}$year';
+}
+
+/// `st`, `nd`, `rd` or `th` for [day] — the teens all take `th`, whatever
+/// digit they end on.
+String _ordinalSuffix(int day) => switch (day) {
+  >= 11 && <= 13 => 'th',
+  _ => switch (day % 10) {
+    1 => 'st',
+    2 => 'nd',
+    3 => 'rd',
+    _ => 'th',
+  },
+};
+
 Uri? networkUri(String value, {Uri? base}) {
   final parsed = Uri.tryParse(value.trim());
   if (parsed == null) return null;

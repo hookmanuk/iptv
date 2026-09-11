@@ -2705,9 +2705,11 @@ class _HomeScreenState extends State<HomeScreen> {
       scale: scale,
       fontScale: library.cardFontSize.scale,
       // An episode on its own says little: the series it came out of is what
-      // tells one "Episode 3" from another. A series keeps its genre here;
-      // how far through it is belongs with the rating in the status row.
-      subtitle: series?.name,
+      // tells one "Episode 3" from another. A series keeps its genre here,
+      // except in the queue, where what it last aired is what says whether
+      // there is anything new to carry on with; how far through it is
+      // belongs with the rating in the status row.
+      subtitle: series?.name ?? _newestEpisodeLabel(row, channel),
       watchLabel: switch (library.seriesWatchCount(channel.url)) {
         (final seen, final total) when seen > 0 => '$seen/$total watched',
         _ => null,
@@ -2731,6 +2733,24 @@ class _HomeScreenState extends State<HomeScreen> {
         canDismissRecommendation: scope != null,
       ),
     );
+  }
+
+  /// The In Progress row's heading, which its cards read to know they are in
+  /// the queue rather than in a catalogue row.
+  static const _inProgressTitle = 'IN PROGRESS';
+
+  /// What a series card in the In Progress row writes under its name: when
+  /// the newest episode the provider has dated came out, which is also what
+  /// orders that row. Null everywhere else, and for a series whose episodes
+  /// carry no dates, so the card falls back to its category as before.
+  String? _newestEpisodeLabel(_HomeRow row, Channel channel) {
+    if (row.title != _inProgressTitle || channel.kind != MediaKind.series) {
+      return null;
+    }
+    final released = widget.library.latestEpisodeRelease(channel.url);
+    return released == null
+        ? null
+        : 'Newest Episode ${formatCardDate(released)}';
   }
 
   /// The shared node that marks the card a viewer left the rows from, so that
@@ -2797,7 +2817,9 @@ class _HomeScreenState extends State<HomeScreen> {
         : movies
         ? library.inProgress(MediaKind.movie)
         : library.inProgressSeries();
-    return items.isEmpty ? null : _HomeRow(title: 'IN PROGRESS', items: items);
+    return items.isEmpty
+        ? null
+        : _HomeRow(title: _inProgressTitle, items: items);
   }
 
   /// This week's trending titles that the provider actually carries, narrowed

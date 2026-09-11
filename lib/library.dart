@@ -363,8 +363,8 @@ class Library extends ChangeNotifier {
     final started = _startedSeries().toList();
     final watchOrder = {for (final (index, url) in started.indexed) url: index};
     started.sort((left, right) {
-      final leftRelease = _latestEpisodeRelease(left);
-      final rightRelease = _latestEpisodeRelease(right);
+      final leftRelease = latestEpisodeRelease(left);
+      final rightRelease = latestEpisodeRelease(right);
       if (leftRelease != null || rightRelease != null) {
         if (leftRelease == null) return 1;
         if (rightRelease == null) return -1;
@@ -376,7 +376,11 @@ class Library extends ChangeNotifier {
     return [for (final url in started) ?series[url]];
   }
 
-  DateTime? _latestEpisodeRelease(String seriesUrl) {
+  /// When the newest episode of [seriesUrl] was released, of the episodes
+  /// that have been recorded for it, or null where the provider dated none of
+  /// them. This is what orders the In Progress queue, and what a series card
+  /// in that queue says of itself.
+  DateTime? latestEpisodeRelease(String seriesUrl) {
     DateTime? latest;
     for (final episode in _episodeChannels[seriesUrl] ?? const <Channel>[]) {
       final raw = episode.metadata['released']?.trim();
@@ -397,21 +401,29 @@ class Library extends ChangeNotifier {
     return latest;
   }
 
-  /// What there is to carry on with, of every kind at once and in one order of
-  /// recency: films left part-way through, and the series behind every episode
-  /// watched or left part-way through. The home screen's queue is a single one
-  /// rather than one per catalogue.
+  /// What there is to carry on with, of every kind at once: films left
+  /// part-way through, and the series behind every episode watched or left
+  /// part-way through. The home screen's queue is a single one rather than
+  /// one per catalogue.
+  ///
+  /// Films come in order of recency, most recently watched first. The series
+  /// hold the places recency gives them, but fill those places in the order
+  /// [inProgressSeries] puts them in, so a series with a newly released
+  /// episode comes first among the series wherever the row is shown — this
+  /// list and the one the TV filter shows agree on which series leads.
   List<Channel> inProgressAny() {
     final films = _channelsOfKind(MediaKind.movie);
-    final series = _channelsOfKind(MediaKind.series);
     final seriesOfEpisode = _seriesOfEpisode();
+    final ordered = inProgressSeries();
+    final queued = {for (final item in ordered) item.url};
     final seen = <String>{};
+    var next = 0;
     return [
       for (final url in _progress.keys.toList().reversed)
         if (seriesOfEpisode[url] case final seriesUrl?) ...[
-          // One entry per series, wherever in it the viewer has reached.
-          if (seen.add(seriesUrl) && !isSeriesWatched(seriesUrl))
-            ?series[seriesUrl],
+          // One entry per series, wherever in it the viewer has reached, and
+          // the series that leads rather than the one this place earned.
+          if (seen.add(seriesUrl) && queued.contains(seriesUrl)) ordered[next++],
         ] else if (_partWatched(url))
           ?films[url],
     ];

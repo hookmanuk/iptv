@@ -703,6 +703,91 @@ void main() {
       ]);
     });
 
+    test('gives the mixed queue the same series order as the TV one', () async {
+      final store = await makeLibrary();
+      const film = 'https://example.com/movie/9.mkv';
+      const firstSeries = Channel(
+        name: 'First Series',
+        url: 'https://example.com/series/31',
+        kind: MediaKind.series,
+        seriesId: '31',
+      );
+      const secondSeries = Channel(
+        name: 'Second Series',
+        url: 'https://example.com/series/32',
+        kind: MediaKind.series,
+        seriesId: '32',
+      );
+      await store.replace(const [
+        Channel(name: 'Film', url: film, kind: MediaKind.movie),
+        firstSeries,
+        secondSeries,
+      ], 'Test');
+
+      Channel episode(String seriesId, int number, String released) => Channel(
+        name: 'Episode $number',
+        url: 'https://example.com/series/$seriesId/$number.mkv',
+        kind: MediaKind.movie,
+        metadata: {'episode': 'true', 'released': released},
+      );
+
+      final firstEpisodes = [
+        episode('31', 1, '2026-01-01'),
+        episode('31', 2, '2026-01-08'),
+      ];
+      final secondEpisodes = [
+        episode('32', 1, '2026-02-01'),
+        episode('32', 2, '2026-02-08'),
+      ];
+      await store.rememberSeriesEpisodes(firstSeries.url, firstEpisodes);
+      await store.rememberSeriesEpisodes(secondSeries.url, secondEpisodes);
+      await store.markWatched(secondEpisodes.first.url);
+      await store.markWatched(firstEpisodes.first.url);
+      // The film sits between the two series by recency, and stays there.
+      await store.recordProgress(film, const Duration(minutes: 20), hour);
+      await store.markWatched(firstEpisodes.first.url);
+
+      expect(store.inProgressAny().map((item) => item.url), [
+        secondSeries.url,
+        film,
+        firstSeries.url,
+      ]);
+      expect(
+        store
+            .inProgressAny()
+            .where((item) => item.kind == MediaKind.series)
+            .map((item) => item.url),
+        store.inProgressSeries().map((item) => item.url),
+      );
+    });
+
+    test('reports the newest dated episode of a series', () async {
+      final store = await makeLibrary();
+      const series = Channel(
+        name: 'Series',
+        url: 'https://example.com/series/41',
+        kind: MediaKind.series,
+        seriesId: '41',
+      );
+      await store.replace(const [series], 'Test');
+      expect(store.latestEpisodeRelease(series.url), isNull);
+      await store.rememberSeriesEpisodes(series.url, const [
+        Channel(
+          name: 'Episode 1',
+          url: 'https://example.com/series/41/1.mkv',
+          kind: MediaKind.movie,
+          metadata: {'episode': 'true', 'released': '2026-09-09'},
+        ),
+        Channel(
+          name: 'Episode 2',
+          url: 'https://example.com/series/41/2.mkv',
+          kind: MediaKind.movie,
+          metadata: {'episode': 'true'},
+        ),
+      ]);
+      expect(store.latestEpisodeRelease(series.url), DateTime(2026, 9, 9));
+    });
+
     testWidgets('the category lists a part-watched series, not its episodes', (
       tester,
     ) async {
