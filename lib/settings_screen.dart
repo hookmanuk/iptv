@@ -78,6 +78,12 @@ class SettingsScreen extends StatefulWidget {
 enum _Stage {
   idle,
   downloading,
+
+  /// The package is on disk and nothing else will happen to it until the
+  /// viewer presses Install. Android will not start an installer that no
+  /// gesture of theirs led to, so chaining the two together silently did
+  /// nothing on some boxes; they are two presses now.
+  downloaded,
   installing,
   done,
 
@@ -113,6 +119,13 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// its outcome are added below the fold. Each step scrolls them into view.
   final _scroll = ScrollController();
 
+  /// The update's own button, whichever of them is showing. It is one node
+  /// rather than each button's own so that finishing a download hands the
+  /// remote the Install button it put there — a new button left to autofocus
+  /// takes nothing, since the focus is still on the one that has just gone,
+  /// and the press that follows lands on nothing at all.
+  final _actionFocus = FocusNode(debugLabel: 'update action');
+
   /// A check that failed leaves the update available to try anyway: a missing
   /// version file should not be able to block updating altogether.
   bool get _canUpdate =>
@@ -144,12 +157,29 @@ class _SettingsScreenState extends State<SettingsScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
+    _actionFocus.dispose();
     super.dispose();
+  }
+
+  /// Hands the focus to the update's button once the stage that replaced it
+  /// has been built.
+  void _focusAction() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_actionFocus.context?.mounted ?? false) _actionFocus.requestFocus();
+    });
   }
 
   /// Brings the end of the panel into view, where updating reports itself.
   /// The list has to be rebuilt with the new text in it before it can be
   /// scrolled to.
+  /// Taking the focus brings the panel the button belongs to into view: what
+  /// version is published and what is new in it sit at the foot of a dialog
+  /// that is taller than a television's screen.
+  void _onActionFocus(bool focused) {
+    if (focused) _revealUpdateStatus();
+  }
+
   void _revealUpdateStatus() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
@@ -186,6 +216,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       _checkFailed = false;
       _message = null;
     });
+    // The answer decides which button this is, so the focus is handed to it
+    // once it is known — and with it comes the panel that says what is
+    // published, which sits below the fold on a television.
+    _focusAction();
     try {
       final check = widget.checker ?? _fetchRelease;
       final latest = await check();
@@ -195,6 +229,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         _checkFailed = latest == null;
         _decide();
       });
+      _focusAction();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -202,6 +237,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         _checkFailed = true;
         _decide();
       });
+      _focusAction();
     }
   }
 
@@ -273,7 +309,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     _revealUpdateStatus();
   }
 
-  Future<void> _update() async {
+  /// Fetches the package and stops there. Installing it is the next press.
+  Future<void> _download() async {
     if (_stage == _Stage.downloading || _stage == _Stage.installing) return;
     if (!_canUpdate) return;
     final pending = _pendingInstall;
@@ -302,9 +339,18 @@ class _SettingsScreenState extends State<SettingsScreen>
           _message = 'Update cancelled.';
         });
         _revealUpdateStatus();
+        _focusAction();
         return;
       }
-      await _install(path);
+      setState(() {
+        _stage = _Stage.downloaded;
+        _pendingInstall = path;
+        _progress = 1;
+        _message = 'Update downloaded. Choose Install to finish.';
+      });
+      _revealUpdateStatus();
+      _focusAction();
+      await _askInstallPermission();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -314,7 +360,31 @@ class _SettingsScreenState extends State<SettingsScreen>
             'try again.';
       });
       _revealUpdateStatus();
+      _focusAction();
     }
+  }
+
+  /// Gets the one permission the installer needs out of the way while the
+  /// package is still being looked at, rather than when Install is pressed.
+  ///
+  /// Android will not open an installer for an app that may not install
+  /// unknown apps. It says nothing while refusing, so that press used to be
+  /// spent on the permission screen instead — and Install had to be pressed a
+  /// second time afterwards. Asked for here, the press that follows goes
+  /// straight to the installer.
+  Future<void> _askInstallPermission() async {
+    if (!SystemChannel.isSupported()) return;
+    if (await SystemChannel.canInstallUpdates()) return;
+    if (!mounted) return;
+    await SystemChannel.requestInstallPermission();
+    if (!mounted) return;
+    setState(
+      () => _message =
+          'Allow IPTV to install unknown apps on the settings screen that '
+          'has just opened, then choose Install.',
+    );
+    _revealUpdateStatus();
+    _focusAction();
   }
 
   /// Hands the package over, and says what became of it.
@@ -357,6 +427,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       };
     });
     _revealUpdateStatus();
+    _focusAction();
   }
 
   /// Streams the published archive to the path the host sets aside for it,
@@ -568,6 +639,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                   style: const TextStyle(color: Colors.white70),
                 ),
               ],
+              if (_stage == _Stage.downloaded) ...[
+                const SizedBox(height: 18),
+                const LinearProgressIndicator(value: 1, minHeight: 6),
+              ],
               if (_stage == _Stage.installing) ...[
                 const SizedBox(height: 18),
                 const Text(
@@ -601,6 +676,8 @@ class _SettingsScreenState extends State<SettingsScreen>
           TextButton(
             key: const Key('cancel-update-button'),
             autofocus: true,
+            focusNode: _actionFocus,
+            onFocusChange: _onActionFocus,
             onPressed: _cancelRequested ? null : _cancel,
             child: Text(_cancelRequested ? 'Cancelling...' : 'Cancel'),
           )
@@ -610,24 +687,36 @@ class _SettingsScreenState extends State<SettingsScreen>
           TextButton(
             key: const Key('recheck-button'),
             autofocus: true,
+            focusNode: _actionFocus,
+            onFocusChange: _onActionFocus,
             onPressed: busy ? null : _checkForUpdate,
             child: const Text('Check again'),
           )
-        // Reopen the package already downloaded if the installer needs
-        // permission, failed to appear, or was cancelled.
-        else if (!busy && _pendingInstall != null)
+        // The package is downloaded: one press installs it. The button keeps
+        // its key while the installer is being opened, so it stays the very
+        // button the remote is on — swapping it for another would drop the
+        // focus and make the press that follows land on nothing.
+        else if (_pendingInstall != null)
           TextButton(
             key: const Key('install-button'),
             autofocus: true,
-            onPressed: () => unawaited(_install(_pendingInstall!)),
-            child: const Text('Install'),
+            focusNode: _actionFocus,
+            onFocusChange: _onActionFocus,
+            onPressed: _stage == _Stage.installing
+                ? null
+                : () => unawaited(_install(_pendingInstall!)),
+            child: Text(
+              _stage == _Stage.installing ? 'Installing...' : 'Install',
+            ),
           )
         else
           TextButton(
             key: const Key('update-button'),
             autofocus: true,
-            onPressed: _canUpdate && !busy ? _update : null,
-            child: Text(_stage == _Stage.failed ? 'Try again' : 'Update'),
+            focusNode: _actionFocus,
+            onFocusChange: _onActionFocus,
+            onPressed: _canUpdate && !busy ? _download : null,
+            child: Text(_stage == _Stage.failed ? 'Try again' : 'Download'),
           ),
       ],
     );

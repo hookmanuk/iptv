@@ -124,6 +124,117 @@ typedef RecommendationLoader =
       List<TmdbRecommendationSeed> sources,
     );
 
+/// Someone TMDB credits on a title: the name a viewer reads, and the id the
+/// rest of their work is fetched with.
+class TmdbPerson {
+  const TmdbPerson({
+    required this.id,
+    required this.name,
+    this.role,
+    this.profilePath,
+  });
+
+  final int id;
+  final String name;
+
+  /// The part played, or the job done. Shown beside the name so that a list
+  /// of people says what each of them did.
+  final String? role;
+  final String? profilePath;
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    if (role != null) 'role': role,
+    if (profilePath != null) 'profile': profilePath,
+  };
+
+  static TmdbPerson? fromJson(Object? value) {
+    if (value is! Map) return null;
+    final id = (value['id'] as num?)?.toInt();
+    final name = value['name'];
+    if (id == null || name is! String || name.isEmpty) return null;
+    return TmdbPerson(
+      id: id,
+      name: name,
+      role: value['role'] as String?,
+      profilePath: value['profile'] as String?,
+    );
+  }
+}
+
+/// One title out of a person's filmography.
+class TmdbPersonCredit {
+  const TmdbPersonCredit({
+    required this.tmdbId,
+    required this.title,
+    required this.kind,
+    this.role,
+    this.released,
+    this.posterPath,
+    this.rating,
+  });
+
+  final int tmdbId;
+  final String title;
+
+  /// Whether TMDB lists this as a film or a show, which is what decides
+  /// which half of the local catalogue it could be found in.
+  final MediaKind kind;
+  final String? role;
+  final DateTime? released;
+  final String? posterPath;
+  final double? rating;
+
+  int? get year => released?.year;
+}
+
+/// What TMDB knows about a title that a provider's own catalogue rarely
+/// carries: who made it, who is in it, and how it was certified.
+class TmdbTitleDetails {
+  const TmdbTitleDetails({
+    this.certificate,
+    this.directors = const [],
+    this.cast = const [],
+  });
+
+  /// The age certificate, as the preferred certifying body awarded it.
+  final String? certificate;
+
+  /// A film's director, or the people a show is credited to.
+  final List<TmdbPerson> directors;
+
+  /// The billed leads, in the order TMDB bills them.
+  final List<TmdbPerson> cast;
+
+  bool get isEmpty => certificate == null && directors.isEmpty && cast.isEmpty;
+  Map<String, dynamic> toJson() => {
+    if (certificate != null) 'certificate': certificate,
+    if (directors.isNotEmpty)
+      'directors': [for (final person in directors) person.toJson()],
+    if (cast.isNotEmpty) 'cast': [for (final person in cast) person.toJson()],
+  };
+
+  static TmdbTitleDetails fromJson(Object? value) {
+    if (value is! Map) return const TmdbTitleDetails();
+    List<TmdbPerson> people(Object? entries) => [
+      for (final entry in entries is List ? entries : const [])
+        ?TmdbPerson.fromJson(entry),
+    ];
+    return TmdbTitleDetails(
+      certificate: value['certificate'] as String?,
+      directors: people(value['directors']),
+      cast: people(value['cast']),
+    );
+  }
+}
+
+/// The full URL for a TMDB image path, at the given rendered width. Null for
+/// the titles and people TMDB illustrates with nothing.
+String? tmdbImageUrl(String? path, {String size = 'w342'}) =>
+    path == null || path.isEmpty
+    ? null
+    : 'https://image.tmdb.org/t/p/$size$path';
+
 class TmdbApi {
   TmdbApi(
     this.client, {
@@ -278,6 +389,266 @@ class TmdbApi {
     return null;
   }
 
+  /// How many billed cast members are named. The leads are who a viewer
+  /// recognises; TMDB's full list runs to hundreds of walk-on parts.
+  static const castLimit = 8;
+
+  /// How much of a person's filmography is shown. Enough for a long career,
+  /// and short of asking a television to build a thousand posters.
+  static const filmographyLimit = 100;
+
+  /// Whose certificate is shown, in order of preference. The BBFC's rating is
+  /// the one a British viewer reads; the MPA's stands in where TMDB holds no
+  /// British one.
+  static const certificateRegions = ['GB', 'US'];
+
+  /// The people and the certificate for one title. A title TMDB credits
+  /// nobody on comes back empty rather than as a failure.
+  Future<TmdbTitleDetails> titleDetails(MediaKind kind, int id) async {
+    if (kind == MediaKind.live) return const TmdbTitleDetails();
+    _requireCredentials();
+    final movie = kind == MediaKind.movie;
+    final uri =
+        Uri.https('api.themoviedb.org', '/3/${movie ? 'movie' : 'tv'}/$id', {
+          'language': 'en-US',
+          'append_to_response': movie
+              ? 'credits,release_dates'
+              : 'credits,content_ratings',
+          if (readAccessToken.isEmpty) 'api_key': apiKey,
+        });
+    final decoded = await _json(uri, _detailsFailure);
+    if (decoded is! Map) throw const TmdbException(_detailsFailure);
+    final credits = decoded['credits'];
+    final crew = credits is Map ? credits['crew'] : null;
+    final cast = credits is Map ? credits['cast'] : null;
+    return TmdbTitleDetails(
+      certificate: _certificate(decoded, movie: movie),
+      directors: movie
+          ? _crewNamed(crew, const {'director'})
+          : _creators(decoded['created_by'], crew),
+      cast: _billedCast(cast),
+    );
+  }
+
+  /// Everything TMDB credits a person on, newest first.
+  ///
+  /// [directing] picks which half of a career is wanted: the titles they
+  /// directed or created, or the ones they appeared in. Asking about a
+  /// director means their films, not their cameos.
+  Future<List<TmdbPersonCredit>> personCredits(
+    int personId, {
+    bool directing = false,
+  }) async {
+    _requireCredentials();
+    final uri = Uri.https(
+      'api.themoviedb.org',
+      '/3/person/$personId/combined_credits',
+      {'language': 'en-US', if (readAccessToken.isEmpty) 'api_key': apiKey},
+    );
+    final decoded = await _json(uri, _filmographyFailure);
+    if (decoded is! Map) throw const TmdbException(_filmographyFailure);
+    final entries = directing
+        ? _directedEntries(decoded['crew'])
+        : (decoded['cast'] as List?) ?? const [];
+    final credits = <int, TmdbPersonCredit>{};
+    for (final entry in entries) {
+      final credit = _credit(entry);
+      // The same title appears once per job a person did on it, so the first
+      // reading of it wins and the repeats are dropped.
+      if (credit != null) credits.putIfAbsent(credit.tmdbId, () => credit);
+    }
+    final ordered = credits.values.toList()
+      ..sort((a, b) {
+        final left = a.released;
+        final right = b.released;
+        // Anything TMDB gives no date goes last rather than being dropped: an
+        // unreleased film is still part of a filmography.
+        if (left == null || right == null) {
+          return left == right ? 0 : (left == null ? 1 : -1);
+        }
+        return right.compareTo(left);
+      });
+    return ordered.take(filmographyLimit).toList();
+  }
+
+  /// The TMDB id for a catalogue title. An exact name and year are preferred;
+  /// where nothing matches that strictly, TMDB's own best answer is taken,
+  /// since providers rename and re-punctuate titles freely.
+  Future<int?> findId(MediaKind kind, TmdbRecommendationSeed source) async {
+    if (kind == MediaKind.live) return null;
+    _requireCredentials();
+    final movie = kind == MediaKind.movie;
+    final uri =
+        Uri.https('api.themoviedb.org', '/3/search/${movie ? 'movie' : 'tv'}', {
+          'query': source.title,
+          'language': 'en-US',
+          'include_adult': 'false',
+          if (source.year != null)
+            movie ? 'year' : 'first_air_date_year': '${source.year}',
+          if (readAccessToken.isEmpty) 'api_key': apiKey,
+        });
+    final results = await _items(uri, kind, recommendation: false);
+    if (results.isEmpty) return null;
+    final wanted = normalizeMediaTitle(source.title);
+    for (final result in results) {
+      if (!result.titles.contains(wanted)) continue;
+      if (source.year != null && result.firstAired?.year != source.year) {
+        continue;
+      }
+      return result.tmdbId;
+    }
+    return results.first.tmdbId;
+  }
+
+  void _requireCredentials() {
+    if (readAccessToken.isEmpty && apiKey.isEmpty) {
+      throw const TmdbException('TMDB access has not been configured.');
+    }
+  }
+
+  static const _detailsFailure =
+      'Unable to load TMDB details. Check your connection and try again.';
+  static const _filmographyFailure =
+      'Unable to load this filmography. Check your connection and try again.';
+
+  /// The certificate the preferred body awarded, reading the two shapes TMDB
+  /// answers in: a film's dated releases, and a show's flat content ratings.
+  String? _certificate(Map<Object?, Object?> value, {required bool movie}) {
+    final block = value[movie ? 'release_dates' : 'content_ratings'];
+    final results = block is Map ? block['results'] : null;
+    if (results is! List) return null;
+    String? rated(Object? entry) {
+      if (entry is! Map) return null;
+      if (!movie) {
+        final rating = entry['rating']?.toString().trim();
+        return rating == null || rating.isEmpty ? null : rating;
+      }
+      final releases = entry['release_dates'];
+      if (releases is! List) return null;
+      for (final release in releases) {
+        if (release is! Map) continue;
+        final certification = release['certification']?.toString().trim();
+        if (certification != null && certification.isNotEmpty) {
+          return certification;
+        }
+      }
+      return null;
+    }
+
+    for (final region in certificateRegions) {
+      for (final entry in results) {
+        if (entry is! Map) continue;
+        if (entry['iso_3166_1'] != region) continue;
+        final certificate = rated(entry);
+        if (certificate != null) return certificate;
+      }
+    }
+    return null;
+  }
+
+  List<TmdbPerson> _crewNamed(Object? crew, Set<String> jobs) {
+    if (crew is! List) return const [];
+    final people = <int, TmdbPerson>{};
+    for (final entry in crew) {
+      if (entry is! Map) continue;
+      final job = entry['job']?.toString().toLowerCase();
+      if (job == null || !jobs.contains(job)) continue;
+      final person = _person(entry, role: entry['job']?.toString());
+      if (person != null) people.putIfAbsent(person.id, () => person);
+    }
+    return people.values.toList();
+  }
+
+  /// Who a show is credited to: the creators TMDB names outright, falling
+  /// back to whoever it credits with running or directing the thing.
+  List<TmdbPerson> _creators(Object? createdBy, Object? crew) {
+    final people = <int, TmdbPerson>{};
+    if (createdBy is List) {
+      for (final entry in createdBy) {
+        final person = _person(entry, role: 'Creator');
+        if (person != null) people.putIfAbsent(person.id, () => person);
+      }
+    }
+    if (people.isEmpty) {
+      for (final person in _crewNamed(crew, const {
+        'creator',
+        'director',
+        'executive producer',
+      })) {
+        people.putIfAbsent(person.id, () => person);
+      }
+    }
+    return people.values.toList();
+  }
+
+  List<TmdbPerson> _billedCast(Object? cast) {
+    if (cast is! List) return const [];
+    final billed = <TmdbPerson>[];
+    for (final entry in cast) {
+      if (entry is! Map) continue;
+      final person = _person(entry, role: entry['character']?.toString());
+      if (person == null) continue;
+      if (billed.any((other) => other.id == person.id)) continue;
+      billed.add(person);
+      if (billed.length >= castLimit) break;
+    }
+    return billed;
+  }
+
+  TmdbPerson? _person(Object? value, {String? role}) {
+    if (value is! Map) return null;
+    final id = (value['id'] as num?)?.toInt();
+    final name = value['name']?.toString().trim();
+    if (id == null || name == null || name.isEmpty) return null;
+    final part = role?.trim();
+    return TmdbPerson(
+      id: id,
+      name: name,
+      role: part == null || part.isEmpty ? null : part,
+      profilePath: value['profile_path']?.toString(),
+    );
+  }
+
+  /// The crew credits worth calling a director's own work. A television
+  /// career is credited under many jobs, so where TMDB names none of the
+  /// directing ones the whole crew list is kept rather than nothing.
+  List<Object?> _directedEntries(Object? crew) {
+    if (crew is! List) return const [];
+    const directing = {'director', 'creator', 'series director'};
+    final directed = [
+      for (final entry in crew)
+        if (entry is Map &&
+            directing.contains(entry['job']?.toString().toLowerCase()))
+          entry,
+    ];
+    return directed.isEmpty ? crew : directed;
+  }
+
+  TmdbPersonCredit? _credit(Object? value) {
+    if (value is! Map) return null;
+    final id = (value['id'] as num?)?.toInt();
+    if (id == null) return null;
+    final series = value['media_type'] == 'tv';
+    final title = (series ? value['name'] : value['title'])?.toString().trim();
+    if (title == null || title.isEmpty) return null;
+    final dated = value[series ? 'first_air_date' : 'release_date']?.toString();
+    final score = (value['vote_average'] as num?)?.toDouble();
+    final character = value['character']?.toString().trim();
+    final job = value['job']?.toString().trim();
+    final role = character != null && character.isNotEmpty ? character : job;
+    return TmdbPersonCredit(
+      tmdbId: id,
+      title: title,
+      kind: series ? MediaKind.series : MediaKind.movie,
+      role: role == null || role.isEmpty ? null : role,
+      released: dated == null || dated.isEmpty
+          ? null
+          : DateTime.tryParse(dated),
+      posterPath: value['poster_path']?.toString(),
+      rating: score != null && score > 0 && score <= 10 ? score : null,
+    );
+  }
+
   Future<List<TmdbTrendingItem>> _recommendationPage(
     String media,
     int sourceId,
@@ -309,58 +680,28 @@ class TmdbApi {
       'page': '$page',
       if (readAccessToken.isEmpty) 'api_key': apiKey,
     });
-    try {
-      final request = http.Request('GET', uri)
-        ..headers['Accept'] = 'application/json';
-      if (readAccessToken.isNotEmpty) {
-        request.headers['Authorization'] = 'Bearer $readAccessToken';
-      }
-      final response = await client.send(request).timeout(timeout);
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        throw const TmdbException(
-          'TMDB denied access. Check its API credentials.',
-        );
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw TmdbException(
-          'TMDB returned HTTP ${response.statusCode}. Please try again.',
-        );
-      }
-      final bytes = <int>[];
-      await for (final chunk in response.stream) {
-        if (bytes.length + chunk.length > maxResponseBytes) {
-          throw const TmdbException(
-            'TMDB returned an unexpectedly large response.',
-          );
-        }
-        bytes.addAll(chunk);
-      }
-      final decoded = jsonDecode(utf8.decode(bytes));
-      final results = decoded is Map ? decoded['results'] : null;
-      if (results is! List) throw const FormatException();
-      // A response that does not say how many pages there are is treated as
-      // the last one, so a single-page answer is asked for only once.
-      final totalPages = decoded is Map
-          ? (decoded['total_pages'] as num?)?.toInt() ?? page
-          : page;
-      return (
-        items: results
-            .map((result) => _item(result, kind))
-            .whereType<TmdbTrendingItem>()
-            .toList(),
-        totalPages: results.length < _pageSize ? page : totalPages,
-      );
-    } on TmdbException {
-      rethrow;
-    } on TimeoutException {
-      throw const TmdbException(
-        'TMDB took too long to respond. Please try again.',
-      );
-    } catch (_) {
+    final decoded = await _json(
+      uri,
+      'Unable to load TMDB trending titles. Check your connection and try again.',
+    );
+    final results = decoded is Map ? decoded['results'] : null;
+    if (results is! List) {
       throw const TmdbException(
         'Unable to load TMDB trending titles. Check your connection and try again.',
       );
     }
+    // A response that does not say how many pages there are is treated as
+    // the last one, so a single-page answer is asked for only once.
+    final totalPages = decoded is Map
+        ? (decoded['total_pages'] as num?)?.toInt() ?? page
+        : page;
+    return (
+      items: results
+          .map((result) => _item(result, kind))
+          .whereType<TmdbTrendingItem>()
+          .toList(),
+      totalPages: results.length < _pageSize ? page : totalPages,
+    );
   }
 
   Future<List<TmdbTrendingItem>> _items(
@@ -368,6 +709,22 @@ class TmdbApi {
     MediaKind kind, {
     required bool recommendation,
   }) async {
+    final failure = recommendation
+        ? 'Unable to load TMDB recommendations. Check your connection and try again.'
+        : 'Unable to load TMDB titles. Check your connection and try again.';
+    final decoded = await _json(uri, failure);
+    final results = decoded is Map ? decoded['results'] : null;
+    if (results is! List) throw TmdbException(failure);
+    return results
+        .map((result) => _item(result, kind))
+        .whereType<TmdbTrendingItem>()
+        .toList();
+  }
+
+  /// One TMDB request, decoded. Every call the app makes goes through here,
+  /// so authentication, the response cap and the wording of a failure are
+  /// settled in one place.
+  Future<Object?> _json(Uri uri, String failure) async {
     try {
       final request = http.Request('GET', uri)
         ..headers['Accept'] = 'application/json';
@@ -394,13 +751,7 @@ class TmdbApi {
         }
         bytes.addAll(chunk);
       }
-      final decoded = jsonDecode(utf8.decode(bytes));
-      final results = decoded is Map ? decoded['results'] : null;
-      if (results is! List) throw const FormatException();
-      return results
-          .map((result) => _item(result, kind))
-          .whereType<TmdbTrendingItem>()
-          .toList();
+      return jsonDecode(utf8.decode(bytes));
     } on TmdbException {
       rethrow;
     } on TimeoutException {
@@ -408,11 +759,7 @@ class TmdbApi {
         'TMDB took too long to respond. Please try again.',
       );
     } catch (_) {
-      throw TmdbException(
-        recommendation
-            ? 'Unable to load TMDB recommendations. Check your connection and try again.'
-            : 'Unable to load TMDB titles. Check your connection and try again.',
-      );
+      throw TmdbException(failure);
     }
   }
 

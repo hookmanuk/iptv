@@ -155,6 +155,16 @@ class Library extends ChangeNotifier {
           }
         }
       }
+      final savedTitleDetails = preferences.getString(_titleDetailsKey);
+      if (savedTitleDetails != null) {
+        final json = jsonDecode(savedTitleDetails) as Map<String, dynamic>;
+        for (final entry in json.entries) {
+          final value = entry.value;
+          if (value is Map) {
+            _titleDetails[entry.key] = Map<String, dynamic>.from(value);
+          }
+        }
+      }
       final savedEpisodeChannels = preferences.getString(_episodeChannelsKey);
       if (savedEpisodeChannels != null) {
         final json = jsonDecode(savedEpisodeChannels) as Map<String, dynamic>;
@@ -190,6 +200,7 @@ class Library extends ChangeNotifier {
   static const _episodeChannelsKey = 'series.channels.v1';
   static const _notInterestedKey = 'recommendations.dismissed.v1';
   static const _recommendationCacheKey = 'recommendations.cache.v1';
+  static const _titleDetailsKey = 'tmdb.details.v1';
 
   /// Refresh rates chosen by hand, under their own key so that saving one
   /// does not rewrite the channel list.
@@ -285,11 +296,23 @@ class Library extends ChangeNotifier {
   final Map<String, Map<String, dynamic>> _recommendationCache = {};
   Future<void> _pendingRecommendationCache = Future.value();
 
+  /// What TMDB said about each title looked up — its people and certificate —
+  /// so that a card can show a certificate the moment a row is built again,
+  /// without asking TMDB about the same film every time it scrolls past.
+  final Map<String, Map<String, dynamic>> _titleDetails = {};
+  Future<void> _pendingTitleDetails = Future.value();
+  bool _titleDetailsQueued = false;
+  bool _titleDetailsUnwritten = false;
+
   /// Both caches are capped so a long-running library cannot grow without
   /// bound; the least recently touched entries go first.
   static const _maxProgressEntries = 20000;
   static const _maxSeriesRemembered = 200;
   static const _maxRecommendationCacheEntries = 120;
+
+  /// Far more than the recommendation cache holds, because every card that
+  /// scrolls past writes one and a catalogue row is hundreds of films.
+  static const _maxTitleDetailEntries = 2000;
 
   /// How long a watched title's TMDB answer is reused. Recommendations for a
   /// film do not change week to week, and the whole point of the cache is that
@@ -423,7 +446,8 @@ class Library extends ChangeNotifier {
         if (seriesOfEpisode[url] case final seriesUrl?) ...[
           // One entry per series, wherever in it the viewer has reached, and
           // the series that leads rather than the one this place earned.
-          if (seen.add(seriesUrl) && queued.contains(seriesUrl)) ordered[next++],
+          if (seen.add(seriesUrl) && queued.contains(seriesUrl))
+            ordered[next++],
         ] else if (_partWatched(url))
           ?films[url],
     ];
@@ -639,6 +663,58 @@ class Library extends ChangeNotifier {
     });
     _pendingRecommendationCache = operation.catchError((Object _) {});
     return operation;
+  }
+
+  /// How long a title's TMDB details are reused. A film's director and
+  /// certificate do not change, so this is long enough that a catalogue
+  /// settles down and short enough that a correction reaches it.
+  static const titleDetailsTtl = Duration(days: 30);
+
+  /// What TMDB last said about [key], or null when nothing was stored for it
+  /// or what was stored has gone stale.
+  Map<String, dynamic>? cachedTitleDetails(String key) {
+    final entry = _titleDetails[key];
+    if (entry == null) return null;
+    final at = (entry['at'] as num?)?.toInt();
+    if (at == null ||
+        DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(at)) >=
+            titleDetailsTtl) {
+      return null;
+    }
+    return entry;
+  }
+
+  /// Stores what TMDB said about [key], stamped with the time it arrived.
+  /// A title TMDB knows nothing about is stored as an empty answer, so it is
+  /// not asked about again on every pass of the row it sits in.
+  ///
+  /// The answers arrive in bursts — a row of cards asks at once — and the
+  /// whole cache is re-encoded to be written. Only one write is ever queued,
+  /// and it encodes whatever the cache holds by the time it runs, so a burst
+  /// costs a write or two rather than one apiece.
+  void cacheTitleDetails(String key, Map<String, dynamic> value) {
+    _titleDetails
+      ..remove(key)
+      ..[key] = {...value, 'at': DateTime.now().millisecondsSinceEpoch};
+    while (_titleDetails.length > _maxTitleDetailEntries) {
+      _titleDetails.remove(_titleDetails.keys.first);
+    }
+    _titleDetailsUnwritten = true;
+    if (_titleDetailsQueued) return;
+    _titleDetailsQueued = true;
+    _pendingTitleDetails = _pendingTitleDetails.then((_) async {
+      _titleDetailsQueued = false;
+      if (!_titleDetailsUnwritten) return;
+      _titleDetailsUnwritten = false;
+      try {
+        await preferences.setString(
+          _titleDetailsKey,
+          jsonEncode(_titleDetails),
+        );
+      } catch (_) {
+        // Losing the cache costs a lookup, not an answer.
+      }
+    });
   }
 
   /// How many of a series' episodes are watched, as watched and total, or null

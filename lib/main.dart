@@ -20,6 +20,8 @@ import 'remote_search_field.dart';
 import 'settings_screen.dart';
 import 'system_channel.dart';
 import 'tmdb_api.dart';
+import 'tmdb_details.dart';
+import 'tmdb_people.dart';
 import 'tmdb_recommendations.dart';
 import 'xtream_api.dart';
 import 'xtream_login_dialog.dart';
@@ -113,6 +115,7 @@ class IptvApp extends StatelessWidget {
     this.trendingLoader,
     this.recommendationLoader,
     this.tmdbCredentials = const TmdbCredentials(),
+    this.tmdbDetails,
     this.updateDownloader,
     this.updateInstaller,
     this.releaseChecker,
@@ -129,6 +132,10 @@ class IptvApp extends StatelessWidget {
   final TrendingLoader? trendingLoader;
   final RecommendationLoader? recommendationLoader;
   final TmdbCredentials tmdbCredentials;
+
+  /// Who made each title and how it was certified. Left null outside tests,
+  /// where one is built from the credentials above.
+  final TmdbDetails? tmdbDetails;
   final UpdateDownloader? updateDownloader;
   final Future<InstallOutcome> Function(String path)? updateInstaller;
   final ReleaseChecker? releaseChecker;
@@ -178,6 +185,7 @@ class IptvApp extends StatelessWidget {
       trendingLoader: trendingLoader,
       recommendationLoader: recommendationLoader,
       tmdbCredentials: tmdbCredentials,
+      tmdbDetails: tmdbDetails,
       updateDownloader: updateDownloader,
       updateInstaller: updateInstaller,
       releaseChecker: releaseChecker,
@@ -197,6 +205,7 @@ class HomeScreen extends StatefulWidget {
     this.trendingLoader,
     this.recommendationLoader,
     this.tmdbCredentials = const TmdbCredentials(),
+    this.tmdbDetails,
     this.updateDownloader,
     this.updateInstaller,
     this.releaseChecker,
@@ -213,17 +222,16 @@ class HomeScreen extends StatefulWidget {
   final TrendingLoader? trendingLoader;
   final RecommendationLoader? recommendationLoader;
   final TmdbCredentials tmdbCredentials;
+
+  /// Who made each title and how it was certified. Left null outside tests,
+  /// where one is built from the credentials above.
+  final TmdbDetails? tmdbDetails;
   final UpdateDownloader? updateDownloader;
   final Future<InstallOutcome> Function(String path)? updateInstaller;
   final ReleaseChecker? releaseChecker;
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
-
-/// What the series catalogue is called throughout the app. Providers call it
-/// "series"; on a television it reads as TV, which is what the switch, the
-/// headings and the favourites filter all say.
-const kindLabelTv = 'TV';
 
 /// One row of the home screen: its heading, what it has to show, and why it
 /// has nothing where that is the case.
@@ -369,10 +377,23 @@ class _HomeScreenState extends State<HomeScreen> {
   double? _playerBrowserOffset;
   double? _playerEpisodeOffset;
 
-  /// The film or series whose details fill the screen, opened from a card on
-  /// the home screen. A live channel has nothing to describe and so never
-  /// becomes one: it plays.
-  Channel? _detail;
+  /// The details the viewer has opened, one on top of the next. A card on the
+  /// home screen opens the first; a title reached from a person's filmography
+  /// opens another over it, and Back takes them off one at a time rather than
+  /// dropping the whole way home. A live channel has nothing to describe and
+  /// so never joins them: it plays.
+  /// Each carries where it was opened from: a filmography, where a name in
+  /// the cast led to it, so that Back puts that list up again.
+  final List<({Channel channel, PersonLink? from})> _detailStack = [];
+
+  /// The details filling the screen, or null when none are.
+  Channel? get _detail => _detailStack.lastOrNull?.channel;
+
+  /// Whether the catalogue was open behind the first of them, and which
+  /// category it was showing, so that leaving the details puts the viewer
+  /// back where they were rather than on the home rows.
+  bool _detailFromBrowser = false;
+  String? _detailBrowserGroup;
 
   /// Where the home rows were, and which card was opened from which row, so
   /// that leaving the details behind lands back on it. The card is named by
@@ -512,6 +533,11 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Channel>? _episodes;
   String? _episodeError;
 
+  /// Who made each title, who is in it and how it was certified. Shared by
+  /// every card and panel, so a title is looked up once however many places
+  /// it is shown in.
+  late final TmdbDetails _tmdbDetails;
+
   /// The full channel browser is a drawer over the favourites home.
   bool _browserOpen = false;
 
@@ -527,6 +553,12 @@ class _HomeScreenState extends State<HomeScreen> {
       credentials: widget.tmdbCredentials,
       loader: widget.recommendationLoader,
     );
+    _tmdbDetails =
+        widget.tmdbDetails ??
+        TmdbDetails(
+          library: widget.library,
+          credentials: widget.tmdbCredentials,
+        );
     _recommendationSort =
         RecommendationSort.values
             .asNameMap()[widget.library.recommendationSort] ??
@@ -757,11 +789,13 @@ class _HomeScreenState extends State<HomeScreen> {
   /// and the dropdown is where that is answered. Left off where the catalogue
   /// is reached from the rows beside it, which is a move through the list
   /// rather than a fresh start on it.
-  void _setBrowserOpen(bool open, {bool toCategory = false}) {
+  /// [group] reopens the catalogue on a category it was left showing, rather
+  /// than on the one it opens with.
+  void _setBrowserOpen(bool open, {bool toCategory = false, String? group}) {
     setState(() {
       _browserOpen = open;
       if (open) {
-        _group = _defaultGroup;
+        _group = group ?? _defaultGroup;
         _endReorder();
         _markBrowserRestore();
       }
@@ -1106,6 +1140,8 @@ class _HomeScreenState extends State<HomeScreen> {
     channel: channel,
     library: widget.library,
     loader: widget.infoLoader ?? _loadMediaInfo,
+    tmdb: _tmdbDetails,
+    onOpenTitle: _openFromCredits,
     isEpisode: _episodeIndexOf(channel) >= 0,
     recommendation: _recommendedView
         ? _recommendations.subtitleFor(_scope, channel)
@@ -1114,10 +1150,17 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _showInfo(Channel channel) => showDialog<void>(
     context: context,
-    builder: (_) => MediaInfoDialog(
+    builder: (dialog) => MediaInfoDialog(
       channel: channel,
       library: widget.library,
       loader: widget.infoLoader ?? _loadMediaInfo,
+      tmdb: _tmdbDetails,
+      // The dialog was how the filmography was reached, so it closes behind
+      // the title opened out of it rather than staying over the details.
+      onOpenTitle: (opened, from) {
+        Navigator.pop(dialog);
+        _openFromHome(opened, from: from);
+      },
       isEpisode: _episodeIndexOf(channel) >= 0,
     ),
   );
@@ -1263,7 +1306,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// A live channel has nothing worth describing, so it plays. Anything else
   /// shows what it is first: a film with a button to play it, a series with
   /// its episodes beside the description.
-  void _openFromHome(Channel channel, {int? row, String? rowKey}) {
+  void _openFromHome(
+    Channel channel, {
+    int? row,
+    String? rowKey,
+    PersonLink? from,
+  }) {
     if (channel.kind == MediaKind.live) {
       // A live channel plays rather than showing details, but the card is
       // still where the viewer came from: leaving the player lands on it.
@@ -1272,19 +1320,30 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     setState(() {
-      _detail = channel;
+      // Only the first of them was opened from somewhere else; the ones over
+      // it were opened from the details below, which is where Back leads.
+      if (_detailStack.isEmpty) {
+        _detailFromBrowser = _browserOpen;
+        _detailBrowserGroup = _browserOpen ? _group : null;
+        _markHomeReturn(channel, row: row, rowKey: rowKey);
+      }
+      _detailStack.add((channel: channel, from: from));
       // The details take the screen, so the catalogue stands down; it is one
       // press of Browse All away again once they are left.
       _browserOpen = false;
       _preview = null;
       _openRequested = null;
       _endReorder();
-      _markHomeReturn(channel, row: row, rowKey: rowKey);
     });
     if (channel.kind == MediaKind.series) {
       unawaited(_openSeries(channel, inBrowser: false));
     }
   }
+
+  /// Opens a title picked out of a person's filmography, remembering that
+  /// list as where it was reached from.
+  void _openFromCredits(Channel channel, PersonLink? from) =>
+      _openFromHome(channel, from: from);
 
   /// Notes the card the home rows were left from. Both directions are
   /// remembered — how far down the rows the viewer was, and how far along the
@@ -1327,12 +1386,53 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  /// Leaves the details for the rows, on the card they were opened from.
+  /// Takes the top details off: back to the details underneath them, or to
+  /// wherever the first of them was opened from.
   void _closeDetail() {
+    final left = _detailStack.isEmpty ? null : _detailStack.last;
     setState(() {
-      _detail = null;
+      if (_detailStack.isNotEmpty) _detailStack.removeLast();
       _closeSeries();
     });
+    final beneath = _detail;
+    if (beneath != null && beneath.kind == MediaKind.series) {
+      // A series shows its own episodes beside its description, and those
+      // were torn down with the details that covered it.
+      unawaited(_openSeries(beneath, inBrowser: false));
+    }
+    // The list it was opened out of goes back up, over whatever is beneath.
+    // Nothing behind it is given the focus while it is there: the list is
+    // what the viewer came back to, and a home row reaching for the focus
+    // from under it would take the remote off it.
+    if (left?.from case final origin?) {
+      unawaited(
+        showPersonFilmography(
+          context,
+          person: origin.person,
+          directing: origin.directing,
+          tmdb: _tmdbDetails,
+          onOpen: _openFromCredits,
+        ).then((_) {
+          // Leaving the list falls through to whatever it was opened over,
+          // unless it was left by opening something else.
+          if (mounted && _detail == null) _restoreBehindDetails();
+        }),
+      );
+      return;
+    }
+    if (beneath != null) return;
+    _restoreBehindDetails();
+  }
+
+  /// Puts the viewer back where the first of the details was opened from:
+  /// the catalogue on the category it was showing, or the home rows on the
+  /// card itself.
+  void _restoreBehindDetails() {
+    if (_detailFromBrowser) {
+      _detailFromBrowser = false;
+      _setBrowserOpen(true, group: _detailBrowserGroup);
+      return;
+    }
     _restoreHomeCard();
   }
 
@@ -2656,6 +2756,7 @@ class _HomeScreenState extends State<HomeScreen> {
       key: ValueKey(channel.url),
       keyPrefix: 'favorite',
       channel: channel,
+      details: _tmdbDetails,
       scale: scale,
       fontScale: widget.library.cardFontSize.scale,
       // Every card in this row is a favourite, so a star on one would only
@@ -2702,6 +2803,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return MediaCard(
       key: ValueKey(channel.url),
       channel: channel,
+      details: _tmdbDetails,
       scale: scale,
       fontScale: library.cardFontSize.scale,
       // An episode on its own says little: the series it came out of is what
@@ -3192,6 +3294,8 @@ class _HomeScreenState extends State<HomeScreen> {
             channel: channel,
             library: library,
             loader: widget.infoLoader ?? _loadMediaInfo,
+            tmdb: _tmdbDetails,
+            onOpenTitle: _openFromCredits,
             actions: Row(
               children: [
                 if (channel.kind != MediaKind.series)

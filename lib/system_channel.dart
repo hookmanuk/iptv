@@ -147,6 +147,39 @@ class SystemChannel {
     return channel.invokeMethod<String>('updateFilePath');
   }
 
+  /// Whether this app may hand a package to the system installer yet.
+  ///
+  /// Android refuses until the viewer has allowed this app to install unknown
+  /// apps, and asking beforehand is what keeps installing an update to the
+  /// single press it should be. A host too old to answer is taken as allowed:
+  /// the installer itself reports what it finds either way.
+  ///
+  /// Overridable so tests can answer either way.
+  static Future<bool> Function() canInstallUpdates = _canInstallUpdates;
+
+  /// Opens the per-app "install unknown apps" screen. Overridable for tests.
+  static Future<void> Function() requestInstallPermission =
+      _requestInstallPermission;
+
+  static Future<bool> _canInstallUpdates() async {
+    if (!isSupported()) return true;
+    try {
+      return await channel.invokeMethod<bool>('canInstallUpdates') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> _requestInstallPermission() async {
+    if (!isSupported()) return;
+    try {
+      await channel.invokeMethod<void>('requestInstallPermission');
+    } catch (_) {
+      // A host without that screen leaves the viewer their own settings app,
+      // which is beyond what can be opened for them.
+    }
+  }
+
   /// Opens the system installer for a downloaded package. The user confirms
   /// the install; nothing happens silently. Where the host is not allowed to
   /// install packages, it opens that setting instead and says so, so the

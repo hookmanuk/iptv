@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 
 import 'channel.dart';
 import 'favorite_tile.dart';
+import 'tmdb_details.dart';
+import 'tmdb_people.dart';
 
 /// One item in a home-screen row: artwork, a name and whatever the row has to
 /// say about it — how far through it is, what it scored, whether it is
@@ -34,6 +36,7 @@ class MediaCard extends StatefulWidget {
     this.scale = 1,
     this.fontScale = 1,
     this.keyPrefix = 'card',
+    this.details,
   });
 
   final Channel channel;
@@ -77,6 +80,11 @@ class MediaCard extends StatefulWidget {
   final double progress;
   final bool autofocus;
   final FocusNode? focusNode;
+
+  /// Where the card's certificate comes from. It asks as it is built and is
+  /// told when the answer lands, so a row fills its certificates in as it
+  /// settles rather than waiting on them. Null where TMDB is unconfigured.
+  final TmdbDetails? details;
 
   /// Moves this card's channel [delta] places through the favourites, which
   /// Shift with an arrow key does without turning reorder mode on. Null for
@@ -177,6 +185,46 @@ class _MediaCardState extends State<MediaCard> {
 
   bool _focused = false;
   bool _hovering = false;
+  String? _certificate;
+
+  @override
+  void initState() {
+    super.initState();
+    _certificate = widget.details?.certificateFor(
+      widget.channel,
+      request: true,
+    );
+    widget.details?.addListener(_onDetails);
+  }
+
+  @override
+  void didUpdateWidget(MediaCard old) {
+    super.didUpdateWidget(old);
+    if (old.details == widget.details &&
+        old.channel.url == widget.channel.url) {
+      return;
+    }
+    old.details?.removeListener(_onDetails);
+    widget.details?.addListener(_onDetails);
+    _certificate = widget.details?.certificateFor(
+      widget.channel,
+      request: true,
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.details?.removeListener(_onDetails);
+    super.dispose();
+  }
+
+  /// A lookup has answered somewhere. Only the card whose own certificate
+  /// changed rebuilds; the rest of the row is left alone.
+  void _onDetails() {
+    final certificate = widget.details?.certificateFor(widget.channel);
+    if (certificate == _certificate || !mounted) return;
+    setState(() => _certificate = certificate);
+  }
 
   void _onFocusChange(bool focused) {
     if (_focused == focused) return;
@@ -406,6 +454,13 @@ class _MediaCardState extends State<MediaCard> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
+                      if (_certificate case final certificate?) ...[
+                        CertificateBadge(
+                          certificate: certificate,
+                          scale: widget.scale * widget.fontScale,
+                        ),
+                        SizedBox(width: 8 * widget.scale),
+                      ],
                       if (rating != null) ...[
                         Icon(
                           Icons.star_rounded,
@@ -437,7 +492,9 @@ class _MediaCardState extends State<MediaCard> {
                         ),
                       ],
                       if (widget.watched) ...[
-                        if (rating != null || widget.watchLabel != null)
+                        if (rating != null ||
+                            widget.watchLabel != null ||
+                            _certificate != null)
                           SizedBox(width: 12 * widget.scale),
                         Icon(
                           Icons.check_circle_rounded,

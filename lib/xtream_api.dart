@@ -139,6 +139,7 @@ class MediaInfo {
     this.director,
     this.released,
     this.rating,
+    this.certificate,
     this.duration,
     this.cover,
   });
@@ -149,6 +150,9 @@ class MediaInfo {
   final String? director;
   final String? released;
   final String? rating;
+
+  /// The age certificate the provider supplied, where its panel carries one.
+  final String? certificate;
   final String? duration;
   final String? cover;
 
@@ -159,6 +163,7 @@ class MediaInfo {
       director == null &&
       released == null &&
       rating == null &&
+      certificate == null &&
       duration == null;
 
   /// Fills anything this reply left out from [other], so a detail a catalogue
@@ -172,6 +177,7 @@ class MediaInfo {
           director: director ?? other.director,
           released: released ?? other.released,
           rating: rating ?? other.rating,
+          certificate: certificate ?? other.certificate,
           duration: duration ?? other.duration,
           cover: cover ?? other.cover,
         );
@@ -210,6 +216,14 @@ class MediaInfo {
         tenPoint: read(['rating', 'vote_average']),
         fivePoint: read(['rating_5based']),
       ),
+      certificate: read([
+        'certificate',
+        'certification',
+        'mpaa_rating',
+        'rating_mpaa',
+        'censor_rating',
+        'age',
+      ]),
       duration: read(['duration', 'episode_run_time', 'runtime']),
       cover: cover == null ? null : networkUri(cover, base: base)?.toString(),
     );
@@ -709,6 +723,16 @@ class XtreamApi {
     return {
       'rating': ?rating,
       'genre': ?text(const ['genre', 'genres']),
+      // The age certificate, under the several names panels give it. Shown
+      // on the card itself, so it is read from the catalogue listing rather
+      // than waiting for a per-title lookup.
+      'certificate': ?text(const [
+        'certification',
+        'mpaa_rating',
+        'rating_mpaa',
+        'censor_rating',
+        'age',
+      ]),
       'tmdbId': ?text(const ['tmdb_id', 'tmdb']),
       'imdbId': ?text(const ['imdb_id', 'imdb']),
       'year': ?text(const ['year', 'release_year']),

@@ -50,6 +50,11 @@ class MainActivity : FlutterActivity() {
                     "installUpdate" -> result.success(
                         installUpdate(call.argument<String>("path"))
                     )
+                    "canInstallUpdates" -> result.success(canInstallPackages())
+                    "requestInstallPermission" -> {
+                        openInstallPermission()
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }

@@ -11,6 +11,11 @@ enum MediaKind {
   series,
 }
 
+/// What the series catalogue is called throughout the app. Providers call it
+/// "series"; on a television it reads as TV, which is what the switch, the
+/// headings and the favourites filter all say.
+const kindLabelTv = 'TV';
+
 class Channel {
   const Channel({
     required this.name,
@@ -207,9 +212,7 @@ const _cardMonthNames = [
 /// [formatReleaseDate] does and for the same reason: a date stamped midnight
 /// UTC would otherwise slip back a day for anyone west of it.
 String formatCardDate(DateTime date, {DateTime? now}) {
-  final year = (now ?? DateTime.now()).year == date.year
-      ? ''
-      : ' ${date.year}';
+  final year = (now ?? DateTime.now()).year == date.year ? '' : ' ${date.year}';
   return '${date.day}${_ordinalSuffix(date.day)} '
       '${_cardMonthNames[date.month - 1]}$year';
 }

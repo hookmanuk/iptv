@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'channel.dart';
 import 'favorite_tile.dart';
 import 'library.dart';
+import 'tmdb_api.dart';
+import 'tmdb_details.dart';
+import 'tmdb_people.dart';
 import 'xtream_api.dart';
 
 /// What the app knows about a film or series, plus whatever the provider adds.
@@ -15,6 +20,8 @@ class MediaInfoDialog extends StatefulWidget {
     required this.library,
     this.loader,
     this.isEpisode = false,
+    this.tmdb,
+    this.onOpenTitle,
   });
 
   final Channel channel;
@@ -23,6 +30,13 @@ class MediaInfoDialog extends StatefulWidget {
   /// Left null outside tests, where the real Xtream lookup is used.
   final InfoLoader? loader;
   final bool isEpisode;
+
+  /// Who made the title and who is in it, as TMDB names them, so that each
+  /// of them can be asked about. Null where TMDB is not configured.
+  final TmdbDetails? tmdb;
+
+  /// Opens a title reached from a person's filmography.
+  final OpenTitle? onOpenTitle;
 
   @override
   State<MediaInfoDialog> createState() => _MediaInfoDialogState();
@@ -47,12 +61,28 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
   MediaInfo? _info;
   String? _error;
   bool _loading = false;
+  TmdbTitleDetails? _credits;
 
   @override
   void initState() {
     super.initState();
     _info = _localInfo(widget.channel);
     _load();
+    _loadCredits();
+  }
+
+  /// TMDB's people and certificate. The dialog was opened deliberately, so
+  /// unlike the panel this asks straight away.
+  void _loadCredits() {
+    final tmdb = widget.tmdb;
+    if (tmdb == null || widget.isEpisode) return;
+    _credits = tmdb.known(widget.channel);
+    if (_credits != null) return;
+    unawaited(
+      tmdb.load(widget.channel).then((details) {
+        if (mounted) setState(() => _credits = details);
+      }),
+    );
   }
 
   Future<void> _load() async {
@@ -97,9 +127,17 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
     return '${(progress.fraction * 100).round()}% watched';
   }
 
+  /// The certificate to show: the provider's own, or TMDB's where the
+  /// provider certified nothing.
+  String? get _certificate =>
+      _info?.certificate ??
+      widget.channel.metadata['certificate'] ??
+      _credits?.certificate;
+
   @override
   Widget build(BuildContext context) {
     final info = _info;
+    final credits = _credits;
     final rows = <(String, String)>[
       ('Type', _kindLabel),
       ('Category', widget.channel.group),
@@ -112,8 +150,13 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
       // catalogue rows and the details panel show it.
       if (info?.rating != null)
         ('Rating', '★ ${formatRatingText(info!.rating!)}'),
-      if (info?.director != null) ('Director', info!.director!),
-      if (info?.cast != null) ('Cast', info!.cast!),
+      if (_certificate != null) ('Certificate', _certificate!),
+      // TMDB's own people are shown under the poster, as buttons. The
+      // provider's flat text stands in only where TMDB named nobody.
+      if (credits?.directors.isEmpty ?? true)
+        if (info?.director != null) ('Director', info!.director!),
+      if (credits?.cast.isEmpty ?? true)
+        if (info?.cast != null) ('Cast', info!.cast!),
     ];
 
     return AlertDialog(
@@ -175,6 +218,16 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
                   ),
                 ],
               ),
+              if ((credits, widget.tmdb) case (
+                final details?,
+                final tmdb?,
+              ) when !details.isEmpty)
+                TmdbCreditsView(
+                  details: details,
+                  tmdb: tmdb,
+                  series: widget.channel.kind == MediaKind.series,
+                  onOpen: widget.onOpenTitle,
+                ),
               if (_loading)
                 const Padding(
                   padding: EdgeInsets.only(top: 18),
@@ -244,6 +297,7 @@ MediaInfo? _localInfo(Channel channel) {
     director: data['director'],
     released: data['released'],
     rating: data['rating'],
+    certificate: data['certificate'],
     duration: data['duration'],
     cover: data['cover'],
   );
@@ -260,12 +314,21 @@ class MediaInfoPanel extends StatefulWidget {
     this.isEpisode = false,
     this.recommendation,
     this.actions,
+    this.tmdb,
+    this.onOpenTitle,
   });
 
   final Channel channel;
   final Library library;
   final InfoLoader? loader;
   final bool isEpisode;
+
+  /// Who made the title and who is in it, as TMDB names them. Null where
+  /// TMDB is not configured.
+  final TmdbDetails? tmdb;
+
+  /// Opens a title reached from a person's filmography.
+  final OpenTitle? onOpenTitle;
 
   /// Why the Recommended category is offering this title, as the row's bar
   /// spells it out in words. Null everywhere else.
@@ -276,6 +339,11 @@ class MediaInfoPanel extends StatefulWidget {
   /// describes what is highlighted somewhere else.
   final Widget? actions;
 
+  /// How long a title has to stay highlighted before TMDB is asked about it.
+  /// Holding a direction button walks the whole catalogue a panel at a time,
+  /// and none of those are titles the viewer stopped at.
+  static const creditsDelay = Duration(milliseconds: 400);
+
   @override
   State<MediaInfoPanel> createState() => _MediaInfoPanelState();
 }
@@ -283,11 +351,14 @@ class MediaInfoPanel extends StatefulWidget {
 class _MediaInfoPanelState extends State<MediaInfoPanel> {
   MediaInfo? _info;
   bool _loading = false;
+  TmdbTitleDetails? _credits;
+  Timer? _creditsDelay;
 
   @override
   void initState() {
     super.initState();
     _info = _localInfo(widget.channel);
+    _loadCredits();
     final account = widget.library.account;
     final loader = widget.loader;
     if (account != null &&
@@ -310,10 +381,42 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
     }
   }
 
+  /// TMDB's people and certificate. Anything already known shows at once;
+  /// anything that has to be fetched waits for the highlight to settle.
+  void _loadCredits() {
+    final tmdb = widget.tmdb;
+    if (tmdb == null || widget.isEpisode) return;
+    _credits = tmdb.known(widget.channel);
+    if (_credits != null) return;
+    _creditsDelay = Timer(MediaInfoPanel.creditsDelay, () {
+      unawaited(
+        tmdb.load(widget.channel).then((details) {
+          if (!mounted) return;
+          setState(() => _credits = details);
+        }),
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _creditsDelay?.cancel();
+    super.dispose();
+  }
+
+  /// The certificate to show: the provider's own, or TMDB's where the
+  /// provider certified nothing.
+  String? get _certificate =>
+      _info?.certificate ??
+      widget.channel.metadata['certificate'] ??
+      _credits?.certificate;
+
   @override
   Widget build(BuildContext context) {
     final channel = widget.channel;
     final info = _info;
+    final credits = _credits;
+    final certificate = _certificate;
     final facts = [
       if (info?.released != null) formatReleaseDate(info!.released!),
       if (info?.genre != null) info!.genre!,
@@ -355,6 +458,14 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                     child: _RecommendationNote(label: widget.recommendation!),
                   ),
                 ],
+                // Directly under the name, rather than after everything said
+                // about the title: a long description would otherwise push
+                // the one thing there is to do here off the screen, and
+                // reaching it would scroll the name away.
+                if (widget.actions != null) ...[
+                  const SizedBox(height: 14),
+                  widget.actions!,
+                ],
                 const SizedBox(height: 18),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -387,10 +498,22 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (facts.isNotEmpty)
-                            Text(
-                              facts.join('  •  '),
-                              style: const TextStyle(color: Colors.white70),
+                          if (facts.isNotEmpty || certificate != null)
+                            Row(
+                              children: [
+                                if (certificate != null) ...[
+                                  CertificateBadge(certificate: certificate),
+                                  const SizedBox(width: 10),
+                                ],
+                                Flexible(
+                                  child: Text(
+                                    facts.join('  •  '),
+                                    style: const TextStyle(
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           if (_plotHidden(
                             channel,
@@ -408,6 +531,16 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                               ),
                             ),
                           ],
+                          if ((credits, widget.tmdb)
+                              case (final details?, final tmdb?)
+                              when details.directors.isNotEmpty ||
+                                  details.cast.isNotEmpty)
+                            TmdbCreditsView(
+                              details: details,
+                              tmdb: tmdb,
+                              series: channel.kind == MediaKind.series,
+                              onOpen: widget.onOpenTitle,
+                            ),
                           if (_loading) ...[
                             const SizedBox(height: 18),
                             const LinearProgressIndicator(),
@@ -417,10 +550,6 @@ class _MediaInfoPanelState extends State<MediaInfoPanel> {
                     ),
                   ],
                 ),
-                if (widget.actions != null) ...[
-                  const SizedBox(height: 24),
-                  widget.actions!,
-                ],
               ],
             ),
           ),

@@ -16,7 +16,11 @@ void main() {
   // These tests stand in for an Android host, which the desktop test runner
   // is not.
   setUp(() => SystemChannel.isSupported = () => true);
-  tearDown(() => SystemChannel.isSupported = () => Platform.isAndroid);
+  tearDown(() {
+    SystemChannel.isSupported = () => Platform.isAndroid;
+    SystemChannel.canInstallUpdates = () async => true;
+    SystemChannel.requestInstallPermission = () async {};
+  });
 
   Future<Library> makeLibrary() async {
     SharedPreferences.setMockInitialValues({});
@@ -121,6 +125,13 @@ void main() {
 
     await tester.tap(find.byKey(const Key('update-button')));
     await tester.pumpAndSettle();
+    // Downloading stops at the package: the installer is a second press, so
+    // that it is opened by a gesture of the viewer's rather than by itself.
+    expect(installed, isEmpty);
+    expect(find.textContaining('Choose Install'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('install-button')));
+    await tester.pumpAndSettle();
     expect(installed, ['/tmp/app-release.apk']);
     expect(find.textContaining('Confirm the install'), findsOneWidget);
   });
@@ -150,10 +161,13 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('update-button')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('install-button')));
+      await tester.pumpAndSettle();
       if (throws) {
         expect(find.textContaining('could not be opened'), findsOneWidget);
         expect(find.textContaining('could not be downloaded'), findsNothing);
       }
+      // The package is downloaded once however many times it is opened.
       await tester.tap(find.byKey(const Key('install-button')));
       await tester.pumpAndSettle();
       expect(downloads, 1);
@@ -161,6 +175,68 @@ void main() {
       expect(find.textContaining('Confirm the install'), findsOneWidget);
     });
   }
+
+  testWidgets('the installer permission is asked for with the download', (
+    tester,
+  ) async {
+    var allowed = false;
+    var asked = 0;
+    final installed = <String>[];
+    SystemChannel.canInstallUpdates = () async => allowed;
+    SystemChannel.requestInstallPermission = () async {
+      asked++;
+      // The viewer grants it on the screen that was opened for them.
+      allowed = true;
+    };
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (path) async {
+          // Android refuses to open an installer for an app that may not
+          // install unknown apps, which is what used to cost a second press.
+          if (!allowed) return InstallOutcome.permissionNeeded;
+          installed.add(path);
+          return InstallOutcome.started;
+        },
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(asked, 1);
+    expect(find.textContaining('install unknown apps'), findsOneWidget);
+
+    // One press of Install, and the installer is on screen.
+    await tester.tap(find.byKey(const Key('install-button')));
+    await tester.pumpAndSettle();
+    expect(installed, ['/tmp/app-release.apk']);
+    expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
+  testWidgets('nothing is asked for where the permission is already held', (
+    tester,
+  ) async {
+    var asked = 0;
+    SystemChannel.canInstallUpdates = () async => true;
+    SystemChannel.requestInstallPermission = () async => asked++;
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (_) async => InstallOutcome.started,
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(asked, 0);
+    expect(find.textContaining('Choose Install'), findsOneWidget);
+  });
 
   testWidgets('a failed download can be retried', (tester) async {
     var attempts = 0;
@@ -186,7 +262,46 @@ void main() {
     await tester.tap(find.byKey(const Key('update-button')));
     await tester.pumpAndSettle();
     expect(attempts, 2);
+
+    await tester.tap(find.byKey(const Key('install-button')));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
+  testWidgets('reaching the update button shows what is published', (
+    tester,
+  ) async {
+    // Short enough that the update panel sits below the fold, as it does on
+    // a television.
+    await tester.binding.setSurfaceSize(const Size(700, 420));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: () async => const ReleaseInfo(
+          version: '1.2.3',
+          build: 7,
+          notes: 'Faster startup.',
+        ),
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (_) async => InstallOutcome.started,
+      ),
+    );
+
+    // The button takes the focus as the dialog opens, and what it is about —
+    // the version published and what is new in it — comes with it.
+    final panel = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final position = tester.state<ScrollableState>(panel).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.pixels, position.maxScrollExtent);
+    expect(find.text('Version 1.2.3 is available.'), findsOneWidget);
+    expect(find.text('Faster startup.'), findsOneWidget);
   });
 
   testWidgets('updating scrolls its outcome into view', (tester) async {
@@ -210,6 +325,8 @@ void main() {
         )
         .first;
     await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('install-button')));
     await tester.pumpAndSettle();
 
     final position = tester.state<ScrollableState>(panel).position;
@@ -243,6 +360,8 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('update-button')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('install-button')));
+      await tester.pumpAndSettle();
       expect(find.textContaining('install unknown apps'), findsOneWidget);
       expect(handed, ['/tmp/app-release.apk']);
 
@@ -266,6 +385,8 @@ void main() {
       ),
     );
     await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('install-button')));
     await tester.pumpAndSettle();
     expect(find.textContaining('could not be opened'), findsOneWidget);
   });
@@ -302,7 +423,7 @@ void main() {
     await tester.tap(find.byKey(const Key('cancel-update-button')));
     await tester.pumpAndSettle();
     expect(find.text('Update cancelled.'), findsOneWidget);
-    // Nothing was handed to the installer, and Update is offered again.
+    // Nothing was handed to the installer, and Download is offered again.
     expect(installs, 0);
     expect(find.byKey(const Key('update-button')), findsOneWidget);
   });
@@ -383,6 +504,8 @@ void main() {
 
     expect(find.textContaining('Could not check for updates'), findsOneWidget);
     await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('install-button')));
     await tester.pumpAndSettle();
     // A missing version file must not be able to block updating altogether.
     expect(find.textContaining('Confirm the install'), findsOneWidget);
