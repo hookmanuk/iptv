@@ -320,7 +320,7 @@ void main() {
     await openBrowser(tester);
 
     // The browser opens on Live, which has no details worth a pane.
-    expect(find.text('FAVOURITES'), findsOneWidget);
+    expect(find.text('FAVOURITE CHANNELS'), findsOneWidget);
 
     await tester.tap(find.text('Movies'));
     await tester.pumpAndSettle();
@@ -339,12 +339,12 @@ void main() {
 
     expect(find.text('MOVIE INFO'), findsOneWidget);
     expect(find.text('All about A Film.'), findsOneWidget);
-    expect(find.text('FAVOURITES'), findsNothing);
+    expect(find.text('FAVOURITE CHANNELS'), findsNothing);
 
     // Right leaves the list for the favourites, which brings the grid back.
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
-    expect(find.text('FAVOURITES'), findsOneWidget);
+    expect(find.text('FAVOURITE CHANNELS'), findsOneWidget);
     expect(find.text('MOVIE INFO'), findsNothing);
     expect(Focus.of(tester.element(favorites.first)).hasPrimaryFocus, isTrue);
   });
@@ -371,7 +371,7 @@ void main() {
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
     expect(find.text('World News'), findsNothing);
-    expect(find.text('FAVOURITES', skipOffstage: false), findsNothing);
+    expect(find.text('FAVOURITE CHANNELS', skipOffstage: false), findsNothing);
 
     await tester.tap(find.text('All'));
     await tester.pumpAndSettle();
@@ -413,7 +413,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // A live channel has no details worth a pane of their own.
-    expect(find.text('FAVOURITES'), findsOneWidget);
+    expect(find.text('FAVOURITE CHANNELS'), findsOneWidget);
   });
 
   testWidgets('TMDB trending filters and ranks playable catalogue items', (
@@ -560,6 +560,8 @@ void main() {
 
     await tester.tap(find.byKey(const Key('refresh-catalogue')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('close-refresh-progress')));
+    await tester.pumpAndSettle();
 
     expect(calls, 1);
     expect(store.countOfKind(MediaKind.movie), 2);
@@ -649,6 +651,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('refresh-catalogue')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('close-refresh-progress')));
     await tester.pumpAndSettle();
 
     expect(episodeRefreshes, 1);

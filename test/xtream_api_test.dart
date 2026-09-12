@@ -7,6 +7,46 @@ import 'package:iptv/channel.dart';
 import 'package:iptv/xtream_api.dart';
 
 void main() {
+  test(
+    'catalogue sections start together and retain deterministic order',
+    () async {
+      final pending = <String, Completer<http.Response>>{};
+      final allStarted = Completer<void>();
+      final client = MockClient((request) {
+        final action = request.url.queryParameters['action'];
+        if (action == null) {
+          return Future.value(
+            http.Response('{"user_info":{"auth":1,"status":"Active"}}', 200),
+          );
+        }
+        final response = pending[action] = Completer<http.Response>();
+        if (pending.length == 6) allStarted.complete();
+        return response.future;
+      });
+      final result = XtreamApi(client).importCatalogue(
+        server: 'https://example.com',
+        username: 'user',
+        password: 'pass',
+      );
+      await allStarted.future.timeout(const Duration(seconds: 2));
+      for (final entry in pending.entries.toList().reversed) {
+        final body = switch (entry.key) {
+          'get_live_streams' => '[{"stream_id":1,"name":"Live"}]',
+          'get_vod_streams' => '[{"stream_id":2,"name":"Movie"}]',
+          'get_series' => '[{"series_id":3,"name":"Series"}]',
+          _ => '[]',
+        };
+        entry.value.complete(http.Response(body, 200));
+      }
+      expect((await result).channels.map((channel) => channel.kind), [
+        MediaKind.live,
+        MediaKind.movie,
+        MediaKind.series,
+      ]);
+      client.close();
+    },
+  );
+
   http.Response json(Object value) => http.Response(jsonEncode(value), 200);
   final account = {
     'user_info': {
@@ -96,14 +136,12 @@ void main() {
         expect(request.url.queryParameters.containsKey('old'), isFalse);
         final action = request.url.queryParameters['action'];
         actions.add(action);
-        return json(
-          switch (action) {
-            null => account,
-            'get_live_categories' => categories,
-            'get_live_streams' => streams,
-            _ => const <dynamic>[],
-          },
-        );
+        return json(switch (action) {
+          null => account,
+          'get_live_categories' => categories,
+          'get_live_streams' => streams,
+          _ => const <dynamic>[],
+        });
       });
       final result = await load(XtreamApi(client));
       expect(actions.first, isNull);
@@ -151,7 +189,12 @@ void main() {
           {'stream_id': 9, 'name': 'Bad', 'container_extension': '../etc'},
         ],
         series: [
-          {'series_id': 12, 'name': 'A Series', 'category_id': '3', 'cover': '/c.png'},
+          {
+            'series_id': 12,
+            'name': 'A Series',
+            'category_id': '3',
+            'cover': '/c.png',
+          },
         ],
       ),
     );
@@ -334,7 +377,10 @@ void main() {
       'Season 1',
       'Season 2',
     ]);
-    expect(episodes.every((episode) => episode.kind == MediaKind.movie), isTrue);
+    expect(
+      episodes.every((episode) => episode.kind == MediaKind.movie),
+      isTrue,
+    );
     expect(Uri.parse(episodes.first.url).pathSegments, [
       'panel',
       'series',
@@ -396,7 +442,9 @@ void main() {
   });
 
   test('a series with no usable episodes reports a clear error', () async {
-    final api = XtreamApi(catalogue(seriesInfo: {'episodes': <String, dynamic>{}}));
+    final api = XtreamApi(
+      catalogue(seriesInfo: {'episodes': <String, dynamic>{}}),
+    );
     const account = XtreamAccount(
       server: 'https://example.com/',
       username: 'user',
@@ -417,20 +465,18 @@ void main() {
     final api = XtreamApi(
       MockClient((request) async {
         final action = request.url.queryParameters['action'];
-        return json(
-          switch (action) {
-            null => {
-              'user_info': {
-                'auth': '1',
-                'status': 'active',
-                'allowed_output_formats': ['m3u8'],
-              },
+        return json(switch (action) {
+          null => {
+            'user_info': {
+              'auth': '1',
+              'status': 'active',
+              'allowed_output_formats': ['m3u8'],
             },
-            'get_live_categories' => {},
-            'get_live_streams' => streams,
-            _ => const <dynamic>[],
           },
-        );
+          'get_live_categories' => {},
+          'get_live_streams' => streams,
+          _ => const <dynamic>[],
+        });
       }),
     );
     expect((await load(api)).channels.first.url, endsWith('/42.m3u8'));
@@ -470,13 +516,11 @@ void main() {
         final api = XtreamApi(
           MockClient((request) async {
             final action = request.url.queryParameters['action'];
-            return json(
-              switch (action) {
-                null => account,
-                'get_live_categories' => categories,
-                _ => response,
-              },
-            );
+            return json(switch (action) {
+              null => account,
+              'get_live_categories' => categories,
+              _ => response,
+            });
           }),
         );
         await expectLater(load(api), throwsA(isA<XtreamException>()));

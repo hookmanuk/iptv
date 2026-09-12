@@ -1,5 +1,6 @@
 import 'package:iptv/card_font_size.dart';
 import 'dart:io';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -176,18 +177,13 @@ void main() {
     });
   }
 
-  testWidgets('the installer permission is asked for with the download', (
+  testWidgets('downloading asks for nothing and says one thing', (
     tester,
   ) async {
-    var allowed = false;
     var asked = 0;
+    SystemChannel.canInstallUpdates = () async => false;
+    SystemChannel.requestInstallPermission = () async => asked++;
     final installed = <String>[];
-    SystemChannel.canInstallUpdates = () async => allowed;
-    SystemChannel.requestInstallPermission = () async {
-      asked++;
-      // The viewer grants it on the screen that was opened for them.
-      allowed = true;
-    };
     await openSettings(
       tester,
       IptvApp(
@@ -195,10 +191,49 @@ void main() {
         releaseChecker: newer,
         updateDownloader: (_, _) async => '/tmp/app-release.apk',
         updateInstaller: (path) async {
-          // Android refuses to open an installer for an app that may not
-          // install unknown apps, which is what used to cost a second press.
-          if (!allowed) return InstallOutcome.permissionNeeded;
           installed.add(path);
+          return InstallOutcome.started;
+        },
+      ),
+    );
+
+    // The download press ends on the package and nothing else: no settings
+    // screen the viewer never asked for, and one line of text rather than a
+    // second replacing the first.
+    await tester.tap(find.byKey(const Key('update-button')));
+    await tester.pumpAndSettle();
+    expect(asked, 0);
+    expect(find.textContaining('install unknown apps'), findsNothing);
+    expect(find.textContaining('Choose Install'), findsOneWidget);
+    expect(installed, isEmpty);
+
+    // And the one press of Install that follows opens the installer.
+    await tester.tap(find.byKey(const Key('install-button')));
+    await tester.pumpAndSettle();
+    expect(installed, ['/tmp/app-release.apk']);
+    expect(find.textContaining('Confirm the install'), findsOneWidget);
+  });
+
+  testWidgets('the install permission never costs a second press', (
+    tester,
+  ) async {
+    var allowed = false;
+    final handed = <String>[];
+    await openSettings(
+      tester,
+      IptvApp(
+        library: await makeLibrary(),
+        releaseChecker: newer,
+        updateDownloader: (_, _) async => '/tmp/app-release.apk',
+        updateInstaller: (path) async {
+          handed.add(path);
+          // Android refuses to open an installer for an app that may not
+          // install unknown apps. The host opens that setting instead, and
+          // the viewer grants it there.
+          if (!allowed) {
+            allowed = true;
+            return InstallOutcome.permissionNeeded;
+          }
           return InstallOutcome.started;
         },
       ),
@@ -206,13 +241,15 @@ void main() {
 
     await tester.tap(find.byKey(const Key('update-button')));
     await tester.pumpAndSettle();
-    expect(asked, 1);
-    expect(find.textContaining('install unknown apps'), findsOneWidget);
-
-    // One press of Install, and the installer is on screen.
+    // The single press of Install is what asks, by way of the installer.
     await tester.tap(find.byKey(const Key('install-button')));
     await tester.pumpAndSettle();
-    expect(installed, ['/tmp/app-release.apk']);
+    expect(find.textContaining('install unknown apps'), findsOneWidget);
+
+    // Coming back finishes it, so that press was the only one it took.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(handed, ['/tmp/app-release.apk', '/tmp/app-release.apk']);
     expect(find.textContaining('Confirm the install'), findsOneWidget);
   });
 
@@ -390,6 +427,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('could not be opened'), findsOneWidget);
   });
+
+  testWidgets(
+    'a completed download focuses Install for the next remote press',
+    (tester) async {
+      final finished = Completer<String?>();
+      final installed = <String>[];
+      await openSettings(
+        tester,
+        IptvApp(
+          library: await makeLibrary(),
+          releaseChecker: newer,
+          updateDownloader: (_, _) => finished.future,
+          updateInstaller: (path) async {
+            installed.add(path);
+            return InstallOutcome.started;
+          },
+        ),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const Key('cancel-update-button')), findsOneWidget);
+      finished.complete('/tmp/app-release.apk');
+      await tester.pumpAndSettle();
+      final button = tester.widget<TextButton>(
+        find.byKey(const Key('install-button')),
+      );
+      expect(button.focusNode!.hasPrimaryFocus, isTrue);
+      // Android's install permission activity can take focus after the download
+      // completes. Returning still leaves Select on Install, without an arrow.
+      button.focusNode!.unfocus();
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(button.focusNode!.hasPrimaryFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(installed, ['/tmp/app-release.apk']);
+    },
+  );
 
   testWidgets('a download in progress can be cancelled', (tester) async {
     var installs = 0;

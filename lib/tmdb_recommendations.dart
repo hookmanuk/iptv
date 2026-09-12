@@ -201,13 +201,10 @@ class TmdbRecommendations extends ChangeNotifier {
     final urls = scope.kind == MediaKind.movie
         ? library.watchedUrls
         : library.seriesUrlsWithProgress;
-    final byUrl = {
-      for (final channel in library.channels) channel.url: channel,
-    };
     final sources = <TmdbRecommendationSeed>[];
     final seen = <String>{};
     for (final url in urls) {
-      final channel = byUrl[url];
+      final channel = library.channelForUrl(url);
       if (channel == null || channel.kind != scope.kind) continue;
       // A documentary recommends other documentaries, and a film other films,
       // so each list is seeded only by what it is a list of.

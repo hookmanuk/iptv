@@ -133,7 +133,7 @@ class _ChannelTileState extends State<ChannelTile> {
     widget.onHighlighted?.call(focused);
     if (focused) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
+        if (mounted && _focused) {
           Scrollable.ensureVisible(
             context,
             alignment: 0.5,

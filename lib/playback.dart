@@ -654,6 +654,7 @@ class _PlaybackState extends State<Playback> {
   @override
   void initState() {
     super.initState();
+    MediaKit.ensureInitialized();
     _player = Player();
     _controller = VideoController(_player);
     _recovery = LiveRecovery(

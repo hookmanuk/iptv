@@ -119,12 +119,12 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// its outcome are added below the fold. Each step scrolls them into view.
   final _scroll = ScrollController();
 
-  /// The update's own button, whichever of them is showing. It is one node
-  /// rather than each button's own so that finishing a download hands the
-  /// remote the Install button it put there — a new button left to autofocus
-  /// takes nothing, since the focus is still on the one that has just gone,
-  /// and the press that follows lands on nothing at all.
+  /// Download, Cancel and Check again share this node. Install has a separate
+  /// destination so replacing those controls cannot detach its focus.
   final _actionFocus = FocusNode(debugLabel: 'update action');
+  // Install replaces the keyed Cancel/Download button. Giving it its own
+  // node prevents the outgoing button from detaching the incoming focus.
+  final _installFocus = FocusNode(debugLabel: 'install update');
 
   /// A check that failed leaves the update available to try anyway: a missing
   /// version file should not be able to block updating altogether.
@@ -136,6 +136,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     final pending = _pendingInstall;
+    if (pending != null && _stage == _Stage.downloaded) {
+      _focusAction();
+      return;
+    }
     // Back from the permission screen with a package still waiting: install
     // it rather than making the viewer press Update a second time.
     if (pending == null || _stage != _Stage.waitingForPermission) return;
@@ -158,6 +162,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     WidgetsBinding.instance.removeObserver(this);
     _scroll.dispose();
     _actionFocus.dispose();
+    _installFocus.dispose();
     super.dispose();
   }
 
@@ -166,7 +171,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   void _focusAction() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_actionFocus.context?.mounted ?? false) _actionFocus.requestFocus();
+      final focus = _pendingInstall != null && _stage != _Stage.downloading
+          ? _installFocus
+          : _actionFocus;
+      if (focus.context?.mounted ?? false) focus.requestFocus();
     });
   }
 
@@ -350,7 +358,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       });
       _revealUpdateStatus();
       _focusAction();
-      await _askInstallPermission();
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -362,29 +369,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       _revealUpdateStatus();
       _focusAction();
     }
-  }
-
-  /// Gets the one permission the installer needs out of the way while the
-  /// package is still being looked at, rather than when Install is pressed.
-  ///
-  /// Android will not open an installer for an app that may not install
-  /// unknown apps. It says nothing while refusing, so that press used to be
-  /// spent on the permission screen instead — and Install had to be pressed a
-  /// second time afterwards. Asked for here, the press that follows goes
-  /// straight to the installer.
-  Future<void> _askInstallPermission() async {
-    if (!SystemChannel.isSupported()) return;
-    if (await SystemChannel.canInstallUpdates()) return;
-    if (!mounted) return;
-    await SystemChannel.requestInstallPermission();
-    if (!mounted) return;
-    setState(
-      () => _message =
-          'Allow IPTV to install unknown apps on the settings screen that '
-          'has just opened, then choose Install.',
-    );
-    _revealUpdateStatus();
-    _focusAction();
   }
 
   /// Hands the package over, and says what became of it.
@@ -700,7 +684,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           TextButton(
             key: const Key('install-button'),
             autofocus: true,
-            focusNode: _actionFocus,
+            focusNode: _installFocus,
             onFocusChange: _onActionFocus,
             onPressed: _stage == _Stage.installing
                 ? null

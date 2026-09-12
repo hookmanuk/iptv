@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'channel.dart';
+import 'refresh_progress.dart';
 
 class XtreamException implements Exception {
   const XtreamException(this.message);
@@ -52,9 +54,11 @@ class XtreamImport {
     required this.channels,
     required this.sourceName,
     this.account,
+    this.requestMilliseconds = const {},
   });
   final List<Channel> channels;
   final String sourceName;
+  final Map<String, int> requestMilliseconds;
 
   /// Absent when a test or caller supplies channels without a live login.
   final XtreamAccount? account;
@@ -82,19 +86,29 @@ typedef CatalogueRefresher =
 /// isolate stalls it for long enough to be seen. Sign-in stays on the main
 /// isolate, where the dialog is waiting on it anyway — this is for the
 /// refreshes that happen behind whatever the viewer is doing.
-Future<XtreamImport> refreshCatalogue(XtreamAccount account) =>
-    Isolate.run(() async {
-      final client = http.Client();
-      try {
-        return await XtreamApi(client).importCatalogue(
-          server: account.server,
-          username: account.username,
-          password: account.password,
-        );
-      } finally {
-        client.close();
-      }
-    });
+Future<XtreamImport> refreshCatalogue(
+  XtreamAccount account, {
+  RefreshProgressCallback? onProgress,
+}) => runRefreshWorker(_refreshCatalogueWorker, account, onProgress);
+
+Future<XtreamImport> _refreshCatalogueWorker(
+  (XtreamAccount, SendPort?) input,
+) async {
+  final (account, progress) = input;
+  final client = http.Client();
+  try {
+    return await XtreamApi(
+      client,
+      onProgress: (event) => progress?.send(event),
+    ).importCatalogue(
+      server: account.server,
+      username: account.username,
+      password: account.password,
+    );
+  } finally {
+    client.close();
+  }
+}
 
 /// Expands one series into its playable episodes.
 typedef SeriesLoader =
@@ -282,10 +296,18 @@ class XtreamApi {
     this.client, {
     this.timeout = const Duration(seconds: 30),
     this.maxResponseBytes = 50 * 1024 * 1024,
+    this.onProgress,
   });
   final http.Client client;
   final Duration timeout;
   final int maxResponseBytes;
+  final RefreshProgressCallback? onProgress;
+  final Map<String, int> _requestMilliseconds = {};
+  final Map<String, Uri> _serverRoots = {};
+  final Map<(String, String, String, String), String> _streamRoots = {};
+
+  Uri _base(XtreamAccount account) =>
+      _serverRoots.putIfAbsent(account.server, () => account.base);
 
   /// Container extensions are pasted into a URL path, so only plain
   /// alphanumeric suffixes from the provider are trusted.
@@ -300,7 +322,7 @@ class XtreamApi {
     String? action,
     Map<String, String> extra = const {},
   ]) {
-    final base = account.base;
+    final base = _base(account);
     return base.replace(
       pathSegments: [..._prefix(base), 'player_api.php'],
       queryParameters: {
@@ -312,17 +334,25 @@ class XtreamApi {
     );
   }
 
-  Uri _streamUri(XtreamAccount account, String folder, String file) {
-    final base = account.base;
-    return base.replace(
-      pathSegments: [
-        ..._prefix(base),
-        folder,
-        account.username,
-        account.password,
-        file,
-      ],
-    );
+  String _streamUrl(XtreamAccount account, String folder, String file) {
+    final key = (account.server, account.username, account.password, folder);
+    final root = _streamRoots.putIfAbsent(key, () {
+      final base = _base(account);
+      return base
+          .replace(
+            pathSegments: [
+              ..._prefix(base),
+              folder,
+              account.username,
+              account.password,
+              '',
+            ],
+          )
+          .toString();
+    });
+    // IDs and extensions are validated before reaching here. Encode the server
+    // path and credentials once per section, instead of once per channel.
+    return '$root$file';
   }
 
   /// Signs in, then imports live channels, movies and series in one pass.
@@ -336,6 +366,7 @@ class XtreamApi {
     required String password,
   }) async {
     final base = xtreamServerUri(server);
+    _requestMilliseconds.clear();
     final user = username.trim();
     if (user.isEmpty || password.isEmpty) {
       throw const XtreamException('Enter your username and password.');
@@ -363,27 +394,32 @@ class XtreamApi {
         );
       }
 
-      final live = await Future.wait([
-        _get(_apiUri(account, 'get_live_categories')),
-        _get(_apiUri(account, 'get_live_streams')),
-      ]);
-      final channels = [
-        ..._liveChannels(account, live[0], live[1], extension),
-        ...await _optionalSection(() async {
+      // Each section is independent after authentication. Six bounded
+      // requests overlap network waits, while optional failures stay optional.
+      final sections = await Future.wait<List<Channel>>([
+        () async {
+          final live = await Future.wait([
+            _get(_apiUri(account, 'get_live_categories')),
+            _get(_apiUri(account, 'get_live_streams')),
+          ]);
+          return _liveChannels(account, live[0], live[1], extension);
+        }(),
+        _optionalSection(() async {
           final vod = await Future.wait([
             _get(_apiUri(account, 'get_vod_categories')),
             _get(_apiUri(account, 'get_vod_streams')),
           ]);
           return _movieChannels(account, vod[0], vod[1]);
         }),
-        ...await _optionalSection(() async {
+        _optionalSection(() async {
           final series = await Future.wait([
             _get(_apiUri(account, 'get_series_categories')),
             _get(_apiUri(account, 'get_series')),
           ]);
           return _seriesChannels(account, series[0], series[1]);
         }),
-      ];
+      ]);
+      final channels = [for (final section in sections) ...section];
       if (channels.isEmpty) {
         throw const XtreamException(
           'Login succeeded, but this account has no available channels.',
@@ -393,6 +429,7 @@ class XtreamApi {
         channels: channels,
         sourceName: base.hasPort ? '${base.host}:${base.port}' : base.host,
         account: account,
+        requestMilliseconds: Map.of(_requestMilliseconds),
       );
     } on XtreamException {
       rethrow;
@@ -552,7 +589,7 @@ class XtreamApi {
     final icon = value?.toString().trim() ?? '';
     return icon.isEmpty
         ? null
-        : networkUri(icon, base: account.base)?.toString();
+        : networkUri(icon, base: _base(account))?.toString();
   }
 
   List<Channel> _liveChannels(
@@ -574,7 +611,7 @@ class XtreamApi {
       channels.add(
         Channel(
           name: name.isEmpty ? 'Channel $id' : name,
-          url: _streamUri(account, 'live', '$id.$extension').toString(),
+          url: _streamUrl(account, 'live', '$id.$extension'),
           group: categories[item['category_id']?.toString()] ?? 'General',
           logo: _logo(account, item['stream_icon']),
         ),
@@ -609,7 +646,7 @@ class XtreamApi {
         dated.length,
         Channel(
           name: name.isEmpty ? 'Film $id' : name,
-          url: _streamUri(account, 'movie', '$id.$extension').toString(),
+          url: _streamUrl(account, 'movie', '$id.$extension'),
           group: categories[item['category_id']?.toString()] ?? 'General',
           logo: _logo(account, item['stream_icon'] ?? item['cover']),
           kind: MediaKind.movie,
@@ -653,7 +690,7 @@ class XtreamApi {
           // A series is a folder, not a stream. This URL identifies it for
           // favourites and storage; episodes carry the playable URLs.
           name: name.isEmpty ? 'Series $id' : name,
-          url: _streamUri(account, 'series', id).toString(),
+          url: _streamUrl(account, 'series', id),
           group: categories[item['category_id']?.toString()] ?? 'General',
           logo: _logo(account, item['cover'] ?? item['stream_icon']),
           kind: MediaKind.series,
@@ -765,7 +802,7 @@ class XtreamApi {
             : number == 0
             ? title
             : '$number. $title',
-        url: _streamUri(account, 'series', '$id.$extension').toString(),
+        url: _streamUrl(account, 'series', '$id.$extension'),
         group: season == 0 ? 'Episodes' : 'Season $season',
         logo: _logo(account, info is Map ? info['movie_image'] : null),
         kind: MediaKind.movie,
@@ -800,7 +837,31 @@ class XtreamApi {
     );
   }
 
-  Future<dynamic> _get(Uri uri) => (() async {
+  Future<dynamic> _get(Uri uri) async {
+    final elapsed = Stopwatch()..start();
+    final id = uri.queryParameters['action'] ?? 'authenticate';
+    final label = _requestLabel(id);
+    onProgress?.call(RefreshUpdate(id, label, 'Waiting for provider'));
+    try {
+      final result = await _readResponse(uri).timeout(timeout);
+      onProgress?.call(
+        RefreshUpdate(id, label, 'Downloaded and decoded', complete: true),
+      );
+      return result;
+    } catch (_) {
+      onProgress?.call(
+        RefreshUpdate(id, label, 'Request failed', failed: true),
+      );
+      rethrow;
+    } finally {
+      _requestMilliseconds[uri.queryParameters['action'] ?? 'authenticate'] =
+          elapsed.elapsedMilliseconds;
+    }
+  }
+
+  Future<dynamic> _readResponse(Uri uri) async {
+    final id = uri.queryParameters['action'] ?? 'authenticate';
+    final label = _requestLabel(id);
     final response = await client.send(
       http.Request('GET', uri)..headers['Accept'] = 'application/json',
     );
@@ -814,17 +875,35 @@ class XtreamApi {
         'The provider returned HTTP ${response.statusCode}. Please try again.',
       );
     }
-    final bytes = <int>[];
+    final bytes = BytesBuilder(copy: false);
+    final reporting = Stopwatch()..start();
     await for (final chunk in response.stream) {
       if (bytes.length + chunk.length > maxResponseBytes) {
         throw const XtreamException(
           'The provider response is too large to import.',
         );
       }
-      bytes.addAll(chunk);
+      bytes.add(chunk);
+      if (reporting.elapsedMilliseconds >= 300) {
+        onProgress?.call(
+          RefreshUpdate(
+            id,
+            label,
+            '${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB received',
+          ),
+        );
+        reporting.reset();
+      }
     }
+    onProgress?.call(
+      RefreshUpdate(
+        id,
+        label,
+        'Decoding ${(bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB',
+      ),
+    );
     try {
-      final text = utf8.decode(bytes);
+      final text = utf8.decode(bytes.takeBytes());
       // Strip a leading byte order mark, which jsonDecode rejects.
       return jsonDecode(
         text.isNotEmpty && text.codeUnitAt(0) == 0xFEFF
@@ -836,8 +915,19 @@ class XtreamApi {
         'The server did not return a valid Xtream Codes response. Check the server URL.',
       );
     }
-  })().timeout(timeout);
+  }
 }
+
+String _requestLabel(String id) => switch (id) {
+  'authenticate' => 'Sign in to provider',
+  'get_live_categories' => 'Live categories',
+  'get_live_streams' => 'Live channels',
+  'get_vod_categories' => 'Movie categories',
+  'get_vod_streams' => 'Movies',
+  'get_series_categories' => 'TV categories',
+  'get_series' => 'TV series',
+  _ => 'Provider request',
+};
 
 class _Episode {
   const _Episode({

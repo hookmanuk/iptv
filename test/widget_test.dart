@@ -131,7 +131,7 @@ void main() {
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pump();
 
-    expect(find.text('FAVOURITES'), findsOneWidget);
+    expect(find.text('FAVOURITE CHANNELS'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('favorite-https://example.com/news')),
       findsOneWidget,

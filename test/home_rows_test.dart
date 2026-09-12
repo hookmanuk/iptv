@@ -146,7 +146,7 @@ void main() {
     await tester.pumpWidget(appWith(store));
     await tester.pumpAndSettle();
 
-    expect(rowTitled('FAVOURITES'), findsOneWidget);
+    expect(rowTitled('FAVOURITE CHANNELS'), findsOneWidget);
     expect(rowTitled('IN PROGRESS'), findsOneWidget);
     expect(rowTitled('TRENDING TV'), findsOneWidget);
     expect(rowTitled('TRENDING MOVIES'), findsOneWidget);
@@ -222,7 +222,7 @@ void main() {
     expect(rowTitled('TRENDING TV'), findsNothing);
     // Only live channels can be starred, so the favourites row belongs to
     // Live and to All, and stands down under the other two.
-    expect(rowTitled('FAVOURITES'), findsNothing);
+    expect(rowTitled('FAVOURITE CHANNELS'), findsNothing);
 
     await tester.tap(find.text('TV'));
     await tester.pumpAndSettle();
@@ -231,7 +231,7 @@ void main() {
     expect(rowTitled('TRENDING MOVIES'), findsNothing);
     expect(rowTitled('TRENDING DOCUMENTARIES'), findsNothing);
     expect(rowTitled('RECOMMENDED MOVIES'), findsNothing);
-    expect(rowTitled('FAVOURITES'), findsNothing);
+    expect(rowTitled('FAVOURITE CHANNELS'), findsNothing);
     expect(find.text('A Series'), findsWidgets);
 
     await tester.tap(find.text('Live'));
@@ -240,7 +240,7 @@ void main() {
     // Live has no TMDB equivalent, so the favourites are all it leaves.
     expect(rowTitled('TRENDING TV'), findsNothing);
     expect(rowTitled('IN PROGRESS'), findsNothing);
-    expect(rowTitled('FAVOURITES'), findsOneWidget);
+    expect(rowTitled('FAVOURITE CHANNELS'), findsOneWidget);
     expect(find.text('World News'), findsOneWidget);
   });
 
@@ -407,7 +407,7 @@ void main() {
     await tester.pumpWidget(appWith(store));
     await tester.pumpAndSettle();
 
-    final favourites = find.text('FAVOURITES');
+    final favourites = find.text('FAVOURITE CHANNELS');
     final before = tester.getTopLeft(favourites).dy;
     await tester.drag(favourites, const Offset(0, -220));
     await tester.pumpAndSettle();
@@ -670,7 +670,7 @@ void main() {
     await tester.tap(find.byKey(const Key('detail-back')));
     await tester.pumpAndSettle();
     expect(find.text('SERIES INFO'), findsNothing);
-    expect(rowTitled('FAVOURITES'), findsOneWidget);
+    expect(rowTitled('FAVOURITE CHANNELS'), findsOneWidget);
   });
 
   testWidgets('a live card plays straight away', (tester) async {
@@ -742,6 +742,22 @@ void main() {
       .controller!
       .offset;
 
+  Future<void> moveToFilm(WidgetTester tester, int film) async {
+    final first = find.byKey(
+      const ValueKey('card-https://example.com/movie/long-8.mkv'),
+    );
+    Focus.of(tester.element(first)).requestFocus();
+    await tester.pumpAndSettle();
+    for (var next = 7; next >= film; next--) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      final card = find.byKey(
+        ValueKey('card-https://example.com/movie/long-$next.mkv'),
+      );
+      expect(Focus.of(tester.element(card)).hasPrimaryFocus, isTrue);
+    }
+  }
+
   testWidgets('right at the end of a row bounces rather than dropping a row', (
     tester,
   ) async {
@@ -758,8 +774,7 @@ void main() {
       const ValueKey('card-https://example.com/movie/long-1.mkv'),
       skipOffstage: false,
     );
-    Focus.of(tester.element(last)).requestFocus();
-    await tester.pumpAndSettle();
+    await moveToFilm(tester, 1);
     final row = find.byType(MediaRow).first;
     final before = tester.getTopLeft(row);
 
@@ -788,13 +803,12 @@ void main() {
     await tester.pumpWidget(appWith(store));
     await tester.pumpAndSettle();
 
-    // Focusing a card part-way along the row scrolls the row to it.
+    // Remote navigation builds and scrolls to cards beyond the initial buffer.
     final card = find.byKey(
       const ValueKey('card-https://example.com/movie/long-2.mkv'),
       skipOffstage: false,
     );
-    Focus.of(tester.element(card)).requestFocus();
-    await tester.pumpAndSettle();
+    await moveToFilm(tester, 2);
     final offset = rowOffset(tester, 'IN PROGRESS');
     expect(offset, greaterThan(0));
 

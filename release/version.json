@@ -1,5 +1,5 @@
 {
-    "version": "0.5.28",
-    "build": 54,
-    "notes": "TV list sorted, homepage row navigation fixed."
+    "version": "1.0.2",
+    "build": 61,
+    "notes": "Recently Viewed Channels added."
 }

@@ -5,10 +5,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-import 'package:media_kit/media_kit.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'artwork.dart';
 import 'channel.dart';
+import 'catalogue_store.dart';
+import 'catalogue_refresh.dart';
 import 'channel_tile.dart';
 import 'favorite_tile.dart';
 import 'hls_playlist.dart';
@@ -17,6 +19,8 @@ import 'media_card.dart';
 import 'media_info_dialog.dart';
 import 'playback.dart';
 import 'remote_search_field.dart';
+import 'refresh_progress.dart';
+import 'refresh_progress_dialog.dart';
 import 'settings_screen.dart';
 import 'system_channel.dart';
 import 'tmdb_api.dart';
@@ -28,9 +32,53 @@ import 'xtream_login_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MediaKit.ensureInitialized();
-  final preferences = await SharedPreferences.getInstance();
-  final library = Library(preferences);
+  runApp(const _Startup());
+}
+
+/// Paint immediately while disk reads and catalogue decoding are in flight.
+class _Startup extends StatefulWidget {
+  const _Startup();
+
+  @override
+  State<_Startup> createState() => _StartupState();
+}
+
+class _StartupState extends State<_Startup> {
+  late final Future<(Library, TmdbCredentials)> _ready = _load();
+
+  Future<(Library, TmdbCredentials)> _load() async {
+    final credentials = _loadTmdbCredentials();
+    final preferences = await SharedPreferences.getInstance();
+    final store = CatalogueStore(await getApplicationSupportDirectory());
+    final library = await Library.load(preferences, catalogueStore: store);
+    return (library, await credentials);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _ready,
+    builder: (context, snapshot) {
+      final ready = snapshot.data;
+      if (ready != null) {
+        return IptvApp(library: ready.$1, tmdbCredentials: ready.$2);
+      }
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          backgroundColor: const Color(0xFF0C1017),
+          body: Center(
+            child: snapshot.hasError
+                ? const Text('Unable to open the library. Please restart IPTV.')
+                : const CircularProgressIndicator(color: Color(0xFF8AE8BE)),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Future<TmdbCredentials> _loadTmdbCredentials() async {
   var tmdbCredentials = const TmdbCredentials();
   try {
     tmdbCredentials = TmdbCredentials.fromEnv(
@@ -40,7 +88,7 @@ Future<void> main() async {
     // The ignored local file is optional; build-time defines remain useful
     // for automated builds that do not keep a workspace credential file.
   }
-  runApp(IptvApp(library: library, tmdbCredentials: tmdbCredentials));
+  return tmdbCredentials;
 }
 
 /// Everything the video surface needs, gathered so the builder below stays
@@ -244,6 +292,7 @@ class _HomeRow {
     this.loading = false,
     this.onRetry,
     this.favorites = false,
+    this.live = false,
   });
 
   final String title;
@@ -261,6 +310,11 @@ class _HomeRow {
   /// The favourites row, which is built from the grid's own tiles so that
   /// starring, the menu and moving a tile all behave as they do in the grid.
   final bool favorites;
+
+  /// A row of live channels shown as ordinary cards. A channel's logo is a
+  /// square badge rather than a poster, so the row is drawn to that height
+  /// instead of leaving every card stranded in a poster's worth of space.
+  final bool live;
 }
 
 class _HomeScreenState extends State<HomeScreen> {
@@ -276,6 +330,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// movie catalogue alongside the films, where a viewer after one has to
   /// pick them out of everything else.
   static const _recommendedDocumentariesGroup = '\u0000tmdb-recommended-docs';
+
+  /// The live channels last watched, newest first. Live is the one catalogue
+  /// with nothing like In Progress: a stream has no position to be part-way
+  /// through, so what was on last is the only way back to it without hunting
+  /// through the categories again.
+  static const _recentLiveGroup = '\u0000recent-live';
   final _search = TextEditingController();
   late final TmdbRecommendations _recommendations;
   RecommendationSort _recommendationSort = RecommendationSort.newest;
@@ -508,6 +568,25 @@ class _HomeScreenState extends State<HomeScreen> {
   /// rest of the app stays usable, since the work is on another isolate and
   /// the viewer did not ask to wait for it.
   bool _refreshing = false;
+  final _refreshReport = RefreshReport();
+  bool _refreshDialogOpen = false;
+
+  void _reportRefresh(RefreshUpdate update) {
+    if (mounted) _refreshReport.update(update);
+  }
+
+  Future<void> _showRefreshProgress() async {
+    if (_refreshDialogOpen) return;
+    _refreshDialogOpen = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => RefreshProgressDialog(report: _refreshReport),
+      );
+    } finally {
+      _refreshDialogOpen = false;
+    }
+  }
 
   /// Checks whether the catalogue has gone stale. A television app is left
   /// running for days at a time, so a check at startup is not enough.
@@ -515,6 +594,16 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _refreshCheckEvery = Duration(hours: 1);
 
   final Map<MediaKind, List<TmdbTrendingItem>> _trending = {};
+  final Map<MediaKind, (List<Channel>, List<TmdbTrendingItem>, List<Channel>)>
+  _trendingMatches = {};
+  Object? _homeRowsKey;
+  List<_HomeRow>? _cachedHomeRows;
+  int _recommendationRevision = 0;
+  int _trendingRevision = 0;
+  Object? _browserItemsKey;
+  List<Channel> _browserItems = const [];
+
+  void _recommendationsChanged() => _recommendationRevision++;
 
   /// TMDB's score for each trending title, by normalized name. Providers
   /// often score their film catalogue at zero throughout; where that is so,
@@ -553,6 +642,7 @@ class _HomeScreenState extends State<HomeScreen> {
       credentials: widget.tmdbCredentials,
       loader: widget.recommendationLoader,
     );
+    _recommendations.addListener(_recommendationsChanged);
     _tmdbDetails =
         widget.tmdbDetails ??
         TmdbDetails(
@@ -624,6 +714,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _controlsTimer?.cancel();
     _previewTimer?.cancel();
     _refreshTimer?.cancel();
+    _refreshReport.dispose();
     _playerFocus.dispose();
     _playerCloseFocus.dispose();
     _playerScrubFocus.dispose();
@@ -668,25 +759,120 @@ class _HomeScreenState extends State<HomeScreen> {
     final account = widget.library.account;
     if (account == null || _refreshing) return;
     setState(() => _refreshing = true);
+    _refreshReport.start();
+    _reportRefresh(
+      const RefreshUpdate('catalogue', 'Download catalogue', 'Starting'),
+    );
+    final elapsed = Stopwatch()..start();
+    final stages = <String, int>{};
+    var success = false;
+    var outcome = 'Refresh stopped.';
     try {
-      final refresh = widget.catalogueRefresher ?? refreshCatalogue;
-      final result = await refresh(account);
-      if (!mounted) return;
-      await _persist(
-        widget.library.replace(
-          result.channels,
-          result.sourceName,
-          account: account,
+      final injected = widget.catalogueRefresher;
+      final result = injected != null
+          ? await injected(account)
+          : await refreshCatalogue(account, onProgress: _reportRefresh);
+      _reportRefresh(
+        RefreshUpdate(
+          'catalogue',
+          'Download catalogue',
+          '${result.channels.length} items ready',
+          complete: true,
         ),
       );
-      await _refreshSeriesWithProgress(account, result.channels);
+      stages['catalogue_ms'] = elapsed.elapsedMilliseconds;
+      for (final entry in result.requestMilliseconds.entries) {
+        stages['${entry.key}_ms'] = entry.value;
+      }
+      if (!mounted) return;
+      final library = widget.library;
+      final pending = _seriesWithProgress(result.channels);
+      stages['series_requested'] = pending.length;
+      // Catalogue persistence and episode downloads are independent. Attach
+      // both to one wait immediately so either failure is handled safely.
+      final saveStarted = elapsed.elapsedMilliseconds;
+      _reportRefresh(
+        const RefreshUpdate('save', 'Save catalogue', 'Writing to device'),
+      );
+      _reportRefresh(
+        RefreshUpdate(
+          'episodes',
+          'Update watched series',
+          '0 / ${pending.length} series checked',
+          complete: pending.isEmpty,
+        ),
+      );
+      final saving = library.replace(
+        result.channels,
+        result.sourceName,
+        account: account,
+      );
+      final installedCatalogue = library.channels;
+      SeriesRefreshResult? seriesResult;
+      await Future.wait<void>([
+        saving.then((_) {
+          _reportRefresh(
+            const RefreshUpdate(
+              'save',
+              'Save catalogue',
+              'Saved',
+              complete: true,
+            ),
+          );
+          stages['catalogue_save_ms'] =
+              elapsed.elapsedMilliseconds - saveStarted;
+        }),
+        refreshSeriesEpisodes(
+          account,
+          pending,
+          loader: widget.seriesLoader,
+          onProgress: _reportRefresh,
+        ).then((result) {
+          seriesResult = result;
+          stages['series_fetch_ms'] = elapsed.elapsedMilliseconds - saveStarted;
+          stages['series_failed'] = result.failed;
+        }),
+      ]);
+      if (!mounted || !identical(library.channels, installedCatalogue)) {
+        outcome =
+            'Library changed while refreshing; old episode results were discarded.';
+        return;
+      }
+      final episodesStarted = elapsed.elapsedMilliseconds;
+      _reportRefresh(
+        const RefreshUpdate(
+          'episode-save',
+          'Save episode updates',
+          'Writing to device',
+        ),
+      );
+      await library.rememberManySeriesEpisodes(seriesResult!.episodes);
+      _reportRefresh(
+        const RefreshUpdate(
+          'episode-save',
+          'Save episode updates',
+          'Saved',
+          complete: true,
+        ),
+      );
+      stages['series_save_ms'] = elapsed.elapsedMilliseconds - episodesStarted;
+      if (!mounted || !identical(library.channels, installedCatalogue)) return;
       _reloadRecommendations();
+      success = true;
+      outcome = 'Catalogue refreshed: ${result.channels.length} items.';
+      if (seriesResult!.failed > 0) {
+        outcome +=
+            ' ${seriesResult!.failed} series could not be checked; saved episodes were kept.';
+      }
       if (!automatic && mounted) {
         _message('Catalogue refreshed: ${result.channels.length} items.');
       }
     } on XtreamException catch (error) {
+      outcome = error.message;
       if (!automatic) _message(error.message);
     } catch (_) {
+      outcome =
+          'Refresh could not finish. Check your connection and available device storage, then try again.';
       if (!automatic) {
         _message(
           'Unable to refresh the catalogue. Check your connection and try '
@@ -694,7 +880,15 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _refreshing = false);
+      stages['total_ms'] = elapsed.elapsedMilliseconds;
+      // Deliberately only stage names, counts and durations: never a server
+      // URL, username, password, title or response body. Available in logcat
+      // for release builds as well as profile runs on the television.
+      debugPrint('IPTV refresh: ${jsonEncode(stages)}');
+      if (mounted) {
+        _refreshReport.finish(outcome, success: success);
+        setState(() => _refreshing = false);
+      }
     }
   }
 
@@ -702,37 +896,15 @@ class _HomeScreenState extends State<HomeScreen> {
   /// catalogue only says that a series exists; its episode endpoint is what
   /// reveals a newly released episode and its air date. Fully watched series
   /// are included, since a new episode makes them in-progress again.
-  Future<void> _refreshSeriesWithProgress(
-    XtreamAccount account,
-    List<Channel> channels,
-  ) async {
+  List<Channel> _seriesWithProgress(List<Channel> channels) {
     final seriesByUrl = {
       for (final channel in channels)
         if (channel.kind == MediaKind.series) channel.url: channel,
     };
-    final pending = [
+    return [
       for (final url in widget.library.seriesUrlsWithProgress)
         if (seriesByUrl[url]?.seriesId != null) seriesByUrl[url]!,
     ];
-    final load = widget.seriesLoader ?? _loadSeriesEpisodes;
-    // Keep provider traffic bounded while avoiding one slow series holding up
-    // every other one in a long-running library.
-    for (var offset = 0; offset < pending.length; offset += 4) {
-      final end = (offset + 4).clamp(0, pending.length);
-      await Future.wait(
-        pending.sublist(offset, end).map((series) async {
-          try {
-            final episodes = await load(account, series.seriesId!);
-            if (episodes.isNotEmpty) {
-              await widget.library.rememberSeriesEpisodes(series.url, episodes);
-            }
-          } catch (_) {
-            // A failed series endpoint must not discard the refreshed
-            // catalogue or the episode list already stored for that series.
-          }
-        }),
-      );
-    }
   }
 
   /// Puts the display into the rate chosen for the app itself. Playback takes
@@ -1443,6 +1615,10 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(_openSeries(channel));
       return;
     }
+    // Noted as it is opened rather than when it is left: a channel put on and
+    // flicked straight past is still one the viewer was just on, and is the
+    // one they are most likely to want back.
+    unawaited(widget.library.recordLiveView(channel).catchError((Object _) {}));
     // The player replaces the whole screen, so the lists behind it are torn
     // down; their positions are only readable now.
     _playerBrowserOffset = _browserScroll.hasClients
@@ -2034,7 +2210,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             final columns = (constraints.maxWidth / 150)
                                 .floor()
                                 .clamp(2, 12);
-                            final browser = Focus(
+                            // Do not filter/build the sidebar when it is closed
+                            // or hidden behind a detail page.
+                            Widget browser() => Focus(
                               focusNode: _browserRegion,
                               child: _channelBrowser(sideBySide: sideBySide),
                             );
@@ -2074,7 +2252,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                       width: constraints.maxWidth >= 1400
                                           ? 430
                                           : 370,
-                                      child: browser,
+                                      child: browser(),
                                     ),
                                     const VerticalDivider(width: 1),
                                   ],
@@ -2102,21 +2280,21 @@ class _HomeScreenState extends State<HomeScreen> {
                               final preview = _preview;
                               if (preview == null ||
                                   preview.kind == MediaKind.live) {
-                                return browser;
+                                return browser();
                               }
                               final panel = _infoPanel(preview);
                               return constraints.maxWidth >=
                                       constraints.maxHeight
                                   ? Row(
                                       children: [
-                                        Expanded(child: browser),
+                                        Expanded(child: browser()),
                                         const VerticalDivider(width: 1),
                                         Expanded(child: panel),
                                       ],
                                     )
                                   : Column(
                                       children: [
-                                        Expanded(child: browser),
+                                        Expanded(child: browser()),
                                         const Divider(height: 1),
                                         Expanded(child: panel),
                                       ],
@@ -2268,7 +2446,7 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'FAVOURITES',
+                  'FAVOURITE CHANNELS',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     letterSpacing: 2,
                     color: Colors.white54,
@@ -2448,11 +2626,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// rows takes it off the top rather than leaving a bar over them.
   Widget _homeHeader() {
     final library = widget.library;
-    final kinds = <MediaKind>{};
-    for (final channel in library.channels) {
-      kinds.add(channel.kind);
-      if (kinds.length == MediaKind.values.length) break;
-    }
+    final kinds = {
+      for (final kind in MediaKind.values)
+        if (library.countOfKind(kind) > 0) kind,
+    };
     // The filter is worth offering only once the library holds more than one
     // kind of thing, since otherwise every choice leaves the same rows. Both
     // it and Browse All stand down while the catalogue is open beside them:
@@ -2517,9 +2694,10 @@ class _HomeScreenState extends State<HomeScreen> {
                             tooltip: _refreshing
                                 ? 'Refreshing catalogue'
                                 : 'Refresh catalogue',
-                            onPressed: _refreshing
-                                ? null
-                                : () => unawaited(_refreshCatalogue()),
+                            onPressed: () {
+                              if (!_refreshing) unawaited(_refreshCatalogue());
+                              unawaited(_showRefreshProgress());
+                            },
                             style: _headerButton,
                             iconSize: 22,
                             icon: _refreshing
@@ -2695,7 +2873,7 @@ class _HomeScreenState extends State<HomeScreen> {
       onRetry: row.onRetry,
       // A live channel's badge is square, so the favourites row is as short as
       // that leaves it rather than as tall as a poster.
-      height: row.favorites
+      height: row.favorites || row.live
           ? MediaCard.squareHeightFor(widget.library.cardFontSize.scale) *
                 card.scale
           : card.height,
@@ -2868,19 +3046,31 @@ class _HomeScreenState extends State<HomeScreen> {
   /// favourites keep their heading, since an empty one is worth explaining.
   List<_HomeRow> _homeRowSpecs() {
     final library = widget.library;
+    final key = (
+      library.revision,
+      _homeFilter,
+      _recommendationSort,
+      _recommendationRevision,
+      _trendingRevision,
+    );
+    if (_homeRowsKey == key && _cachedHomeRows != null) return _cachedHomeRows!;
+    _homeRowsKey = key;
     final movies = _homeFilter == null || _homeFilter == MediaKind.movie;
     final series = _homeFilter == null || _homeFilter == MediaKind.series;
     final live = _homeFilter == null || _homeFilter == MediaKind.live;
-    return [
+    return _cachedHomeRows = [
       // Every favourite is a live channel, so the filter either asks for
       // those or asks for something no favourite can be, and the row goes.
       if (live)
         _HomeRow(
-          title: 'FAVOURITES',
+          title: 'FAVOURITE CHANNELS',
           favorites: true,
           items: library.favoriteChannels,
         ),
       if (movies || series) _inProgressRow(movies: movies, series: series),
+      // Under the queue: carrying on with something half-watched comes first,
+      // and going back to a channel that was on is the next thing asked for.
+      if (live) _recentChannelsRow(),
       if (series) _trendingRow(MediaKind.series, 'TRENDING TV'),
       if (movies)
         _trendingRow(MediaKind.movie, 'TRENDING MOVIES', documentaries: false),
@@ -2922,6 +3112,17 @@ class _HomeScreenState extends State<HomeScreen> {
     return items.isEmpty
         ? null
         : _HomeRow(title: _inProgressTitle, items: items);
+  }
+
+  /// The live channels last watched, newest first — the home screen's own
+  /// view of the catalogue's Recently Viewed category. Left out entirely
+  /// while nothing has been watched, since an empty row of channels explains
+  /// nothing that the favourites row above it does not already say.
+  _HomeRow? _recentChannelsRow() {
+    final items = widget.library.recentlyViewedLive;
+    return items.isEmpty
+        ? null
+        : _HomeRow(title: 'RECENT CHANNELS', items: items, live: true);
   }
 
   /// This week's trending titles that the provider actually carries, narrowed
@@ -3066,6 +3267,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final saved = library.savedCategory(_kind);
       if (saved == null ||
           groups.contains(saved) ||
+          (_kind == MediaKind.live && saved == _recentLiveGroup) ||
           (_kind != MediaKind.live &&
               (saved == _inProgressGroup || saved == _recommendedGroup)) ||
           (_kind == MediaKind.movie &&
@@ -3112,6 +3314,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   bool get _inProgressView => _group == _inProgressGroup;
 
+  /// Whether the open category is the live channels last watched. It belongs
+  /// to the live catalogue alone, so a stale saved category cannot leave one
+  /// of the others showing an empty list under a name it never offers.
+  bool get _recentLiveView =>
+      _kind == MediaKind.live && _group == _recentLiveGroup;
+
   /// The list the open category asks TMDB for. Documentaries and films are
   /// recommended from what was watched of each, so they are two lists rather
   /// than one list filtered two ways.
@@ -3129,6 +3337,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadTrending(MediaKind kind) async {
     if (_loadingTrending.contains(kind)) return;
     setState(() {
+      _trendingRevision++;
       _loadingTrending.add(kind);
       _trendingErrors.remove(kind);
     });
@@ -3172,7 +3381,12 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _loadingTrending.remove(kind));
+      if (mounted) {
+        setState(() {
+          _trendingRevision++;
+          _loadingTrending.remove(kind);
+        });
+      }
     }
   }
 
@@ -3197,8 +3411,15 @@ class _HomeScreenState extends State<HomeScreen> {
   /// title only, in TMDB's order. [kind] says which trending list to match
   /// against, for the home rows that show more than one at a time.
   List<Channel> _trendingChannels(List<Channel> channels, {MediaKind? kind}) {
-    final items = _trending[kind ?? _kind];
+    final mediaKind = kind ?? _kind;
+    final items = _trending[mediaKind];
     if (items == null) return const [];
+    final cached = _trendingMatches[mediaKind];
+    if (cached != null &&
+        identical(cached.$1, channels) &&
+        identical(cached.$2, items)) {
+      return cached.$3;
+    }
     final rank = <String, int>{};
     for (final (index, item) in items.indexed) {
       for (final title in item.titles) {
@@ -3226,7 +3447,9 @@ class _HomeScreenState extends State<HomeScreen> {
       final byRank = a.$1.compareTo(b.$1);
       return byRank != 0 ? byRank : a.$2.compareTo(b.$2);
     });
-    return [for (final match in matches) match.$3];
+    final result = [for (final match in matches) match.$3];
+    _trendingMatches[mediaKind] = (channels, items, result);
+    return result;
   }
 
   String get _emptyKindMessage => switch (_kind) {
@@ -3480,41 +3703,55 @@ class _HomeScreenState extends State<HomeScreen> {
     final series = _series;
     if (series != null) return _seriesBrowser(series, sideBySide: sideBySide);
     final library = widget.library;
-    final groups =
-        library
-            .channelsOfKind(_kind)
-            .map((channel) => channel.group)
-            .toSet()
-            .toList()
-          ..sort();
+    final groups = library.groupsOfKind(_kind);
     final query = _search.text.toLowerCase().trim();
-    final kindChannels = library.channelsOfKind(_kind);
-    final filteredChannels = _trendingView
-        ? _trendingChannels(kindChannels)
-        : _recommendedView
-        ? _recommendations.forScope(_scope, sort: _recommendationSort)
-        : _inProgressView
-        // A series answers for itself, as it does in the home screen's own
-        // In Progress row: what is left of one is a list to pick from, so
-        // the series carries the whole of what has been watched of it rather
-        // than showing one episode out of the middle.
-        ? (_kind == MediaKind.series
-              ? library.inProgressSeries()
-              : library.inProgress(_kind))
-        : kindChannels;
-    final visible = filteredChannels
-        .where(
-          (channel) =>
-              (_group == null ||
-                  _trendingView ||
-                  _recommendedView ||
-                  _inProgressView ||
-                  channel.group == _group) &&
-              (!_documentariesOnly || channel.isDocumentary) &&
-              (channel.name.toLowerCase().contains(query) ||
-                  channel.group.toLowerCase().contains(query)),
-        )
-        .toList();
+    final itemsKey = (
+      library.revision,
+      _recommendationRevision,
+      _trendingRevision,
+      _kind,
+      _group,
+      query,
+      _recommendationSort,
+    );
+    if (_browserItemsKey != itemsKey) {
+      _browserItemsKey = itemsKey;
+      final kindChannels = library.channelsOfKind(_kind);
+      final filteredChannels = _recentLiveView
+          // Already newest first, and already one entry per channel: the
+          // library keeps this list in the order it is shown in.
+          ? library.recentlyViewedLive
+          : _trendingView
+          ? _trendingChannels(kindChannels)
+          : _recommendedView
+          ? _recommendations.forScope(_scope, sort: _recommendationSort)
+          : _inProgressView
+          // A series answers for itself, as it does in the home screen's own
+          // In Progress row: what is left of one is a list to pick from, so
+          // the series carries the whole of what has been watched of it rather
+          // than showing one episode out of the middle.
+          ? (_kind == MediaKind.series
+                ? library.inProgressSeries()
+                : library.inProgress(_kind))
+          : kindChannels;
+
+      _browserItems = filteredChannels
+          .where(
+            (channel) =>
+                (_group == null ||
+                    _trendingView ||
+                    _recommendedView ||
+                    _inProgressView ||
+                    _recentLiveView ||
+                    channel.group == _group) &&
+                (!_documentariesOnly || channel.isDocumentary) &&
+                (query.isEmpty ||
+                    channel.name.toLowerCase().contains(query) ||
+                    channel.group.toLowerCase().contains(query)),
+          )
+          .toList();
+    }
+    final visible = _browserItems;
     return CustomScrollView(
       controller: _browserScroll,
       slivers: [
@@ -3530,7 +3767,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 // whatever the category has narrowed the list to. The dropdown
                 // carries no floating label, which the focus ring drawn around
                 // the field would sit straight over.
-                if (groups.isNotEmpty || _kind != MediaKind.live)
+                // Live with no categories at all still gets the dropdown
+                // once something has been watched: Recently Viewed would
+                // otherwise be the one entry with no way to reach it.
+                if (groups.isNotEmpty ||
+                    _kind != MediaKind.live ||
+                    library.recentlyViewedLive.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: FocusRing(
@@ -3541,7 +3783,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             groups.contains(_group) ||
                                 _trendingView ||
                                 _recommendedView ||
-                                _inProgressView
+                                _inProgressView ||
+                                _recentLiveView
                             ? _group
                             : null,
                         isExpanded: true,
@@ -3551,6 +3794,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             value: null,
                             child: Text('All categories'),
                           ),
+                          // Live's counterpart to In Progress, and offered
+                          // in its place: only live channels are recorded
+                          // here, and only live has no progress to resume.
+                          if (_kind == MediaKind.live)
+                            const DropdownMenuItem<String>(
+                              value: _recentLiveGroup,
+                              child: Text('Recently Viewed'),
+                            ),
                           if (_trendingAvailable && _kind != MediaKind.live)
                             DropdownMenuItem<String>(
                               value: _trendingGroup,
@@ -3724,6 +3975,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       ? _recommendationEmptyMessage
                       : _inProgressView
                       ? _inProgressEmptyMessage
+                      : _recentLiveView
+                      ? 'No channels watched yet. The last '
+                            '${Library.maxRecentLive} you put on will wait '
+                            'for you here.'
                       : 'Nothing matches. Try another search or category.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Colors.white70, height: 1.5),

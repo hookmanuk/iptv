@@ -235,7 +235,7 @@ class _MediaCardState extends State<MediaCard> {
     // this one is centred instead would push the heading off the top of the
     // screen the moment it took the focus.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || !_focused) return;
       final renderObject = context.findRenderObject();
       final bounds = renderObject?.paintBounds;
       renderObject?.showOnScreen(
@@ -301,8 +301,7 @@ class _MediaCardState extends State<MediaCard> {
     final highlighted = _focused || _hovering;
     return Padding(
       padding: const EdgeInsets.all(4),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
+      child: Container(
         decoration: BoxDecoration(
           color: highlighted
               ? const Color(0xFF22352F)
@@ -312,15 +311,6 @@ class _MediaCardState extends State<MediaCard> {
             color: _focused ? colors.primary : Colors.transparent,
             width: 2,
           ),
-          boxShadow: _focused
-              ? [
-                  BoxShadow(
-                    color: colors.primary.withValues(alpha: 0.22),
-                    blurRadius: 20,
-                    spreadRadius: 1,
-                  ),
-                ]
-              : null,
         ),
         // The key handler sits above the ink well's own focus node so the
         // menu button and the left edge are seen before traversal moves off.
@@ -732,9 +722,10 @@ class _MediaRowState extends State<MediaRow>
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               // A remote moves the focus along the row, which only reaches
-              // cards that have been built; a screenful either side of the
-              // viewport keeps the next one there to move on to.
-              cacheExtent: 1200,
+              // cards that have been built. A few cards beyond the viewport
+              // keep the next destination ready without loading whole rows
+              // of off-screen artwork and metadata.
+              cacheExtent: 400,
               itemCount: widget.itemCount,
               itemBuilder: widget.itemBuilder,
             ),

@@ -42,7 +42,7 @@ abstract final class ArtworkCache {
       // settings, or watch history held in the app's data area.
       final cache = await getApplicationCacheDirectory();
       final directory = Directory('${cache.path}/artwork');
-      if (!directory.existsSync()) await directory.create(recursive: true);
+      if (!await directory.exists()) await directory.create(recursive: true);
       try {
         // Artwork was originally stored as application data. Remove that old
         // cache after upgrading so Fire TV's Clear cache action can account
@@ -50,7 +50,7 @@ abstract final class ArtworkCache {
         final support = await getApplicationSupportDirectory();
         final legacy = Directory('${support.path}/artwork');
         if (legacy.absolute.path != directory.absolute.path &&
-            legacy.existsSync()) {
+            await legacy.exists()) {
           await legacy.delete(recursive: true);
         }
       } on Object {
@@ -83,7 +83,6 @@ abstract final class ArtworkCache {
     if (directory == null) return null;
     try {
       final file = File('${directory.path}/${fileNameFor(url)}');
-      if (!file.existsSync()) return null;
       final bytes = await file.readAsBytes();
       return bytes.isEmpty ? null : bytes;
     } on Object {

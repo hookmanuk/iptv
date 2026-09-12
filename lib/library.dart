@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'channel.dart';
 import 'card_font_size.dart';
+import 'catalogue_store.dart';
 import 'xtream_api.dart';
 
 /// How much of an item must be seen before it counts as watched, and so before
@@ -49,7 +50,68 @@ class WatchProgress {
 }
 
 class Library extends ChangeNotifier {
-  Library(this.preferences) {
+  Library(SharedPreferences preferences) : this._(preferences);
+
+  /// Restore the large catalogue away from the UI isolate. Small settings
+  /// remain synchronous, and the existing on-disk format stays compatible.
+  static Future<Library> load(
+    SharedPreferences preferences, {
+    CatalogueStore? catalogueStore,
+  }) async {
+    // Prefer the dedicated file after migration. Keep the legacy value until
+    // a refresh has successfully written its replacement to disk.
+    if (catalogueStore != null) {
+      try {
+        final saved = await catalogueStore.read();
+        if (saved != null) {
+          final restored = await compute(_decodeCatalogue, saved);
+          final library = Library._(
+            preferences,
+            restoredCatalogue: restored,
+            catalogueStore: catalogueStore,
+          );
+          if (library.loadError == null ||
+              preferences.getString('library.v1') == null) {
+            return library;
+          }
+        }
+      } catch (_) {
+        // An older preferences copy may still be available during migration.
+        if (preferences.getString('library.v1') == null) {
+          return Library._(
+            preferences,
+            restoredCatalogue: const {},
+            catalogueStore: catalogueStore,
+          );
+        }
+      }
+    }
+    final saved = preferences.getString('library.v1');
+    if (saved == null) {
+      return Library._(preferences, catalogueStore: catalogueStore);
+    }
+    try {
+      final restored = await compute(_decodeCatalogue, saved);
+      return Library._(
+        preferences,
+        restoredCatalogue: restored,
+        catalogueStore: catalogueStore,
+      );
+    } catch (_) {
+      // An invalid payload follows the same recovery path as a sync restore.
+      return Library._(
+        preferences,
+        restoredCatalogue: const {},
+        catalogueStore: catalogueStore,
+      );
+    }
+  }
+
+  Library._(
+    this.preferences, {
+    Map<String, dynamic>? restoredCatalogue,
+    CatalogueStore? catalogueStore,
+  }) : _catalogueStore = catalogueStore {
     try {
       for (final kind in MediaKind.values) {
         final savedCategory = preferences.getStringList(
@@ -77,16 +139,9 @@ class Library extends ChangeNotifier {
       // system's own choice — which is what leaving it alone does.
       if (rate != null && rate > 1) appRefreshRate = rate;
       final saved = preferences.getString('library.v1');
-      if (saved != null) {
-        final json = jsonDecode(saved) as Map<String, dynamic>;
-        final restored = (json['channels'] as List)
-            .map(
-              (item) =>
-                  Channel.fromJson(Map<String, dynamic>.from(item as Map)),
-            )
-            .where((channel) => networkUri(channel.url) != null)
-            .toList();
-        channels = restored;
+      if (saved != null || restoredCatalogue != null) {
+        final json = restoredCatalogue ?? _decodeCatalogue(saved!);
+        channels = json['channels'] as List<Channel>;
         // Favourites are stored in display order. Older releases wrote an
         // unordered set to the same field, so any order is acceptable input.
         _setFavorites((json['favorites'] as List).cast<String>());
@@ -103,6 +158,10 @@ class Library extends ChangeNotifier {
       final savedFavorites = preferences.getString(_favoritesKey);
       if (savedFavorites != null) {
         _setFavorites((jsonDecode(savedFavorites) as List).cast<String>());
+      }
+      final savedRecentLive = preferences.getString(_recentLiveKey);
+      if (savedRecentLive != null) {
+        _setRecentLive((jsonDecode(savedRecentLive) as List).cast<String>());
       }
       final savedAccount = preferences.getString('xtream.account');
       if (savedAccount != null) {
@@ -202,12 +261,64 @@ class Library extends ChangeNotifier {
   static const _recommendationCacheKey = 'recommendations.cache.v1';
   static const _titleDetailsKey = 'tmdb.details.v1';
 
+  /// Recently viewed live channels, under their own key: the list is written
+  /// every time one is opened, and must not rewrite the channel list with it.
+  static const _recentLiveKey = 'recent.live.v1';
+
   /// Refresh rates chosen by hand, under their own key so that saving one
   /// does not rewrite the channel list.
   static const _displayRatesKey = 'display.v1';
 
   final SharedPreferences preferences;
-  List<Channel> channels = [];
+  final CatalogueStore? _catalogueStore;
+  int _revision = 0;
+  int get revision => _revision;
+  List<Channel> _channels = const [];
+  List<Channel> get channels => _channels;
+  set channels(List<Channel> value) {
+    _revision++;
+    _channels = List.unmodifiable(value);
+    _kindChannels.clear();
+    _kindByUrl.clear();
+    _groups.clear();
+    _byUrl = null;
+    _favoriteChannels = null;
+    _recentLiveChannels = null;
+    _visibleKindChannels.clear();
+  }
+
+  final Map<MediaKind, List<Channel>> _kindChannels = {};
+  final Map<MediaKind, Map<String, Channel>> _kindByUrl = {};
+  final Map<MediaKind, List<Channel>> _visibleKindChannels = {};
+  final Map<MediaKind, (List<Channel>, List<String>)> _groups = {};
+  Map<String, Channel>? _byUrl;
+
+  /// Shared by recommendations and watch-history lookups instead of building
+  /// a catalogue-sized map for every row and every focus change.
+  Channel? channelForUrl(String url) =>
+      (_byUrl ??= {for (final channel in channels) channel.url: channel})[url];
+
+  List<Channel> _allOfKind(MediaKind kind) => _kindChannels.putIfAbsent(
+    kind,
+    () => List.unmodifiable(channels.where((channel) => channel.kind == kind)),
+  );
+
+  List<String> groupsOfKind(MediaKind kind) {
+    final items = channelsOfKind(kind);
+    final cached = _groups[kind];
+    if (cached != null && identical(cached.$1, items)) return cached.$2;
+    final groups = items.map((channel) => channel.group).toSet().toList()
+      ..sort();
+    _groups[kind] = (items, List.unmodifiable(groups));
+    return _groups[kind]!.$2;
+  }
+
+  @override
+  void notifyListeners() {
+    _revision++;
+    _visibleKindChannels.clear();
+    super.notifyListeners();
+  }
 
   /// The Xtream login the current library came from, kept so a series can be
   /// expanded into episodes later. Null for M3U and direct-stream libraries.
@@ -304,10 +415,24 @@ class Library extends ChangeNotifier {
   bool _titleDetailsQueued = false;
   bool _titleDetailsUnwritten = false;
 
+  /// The live channels most recently watched, newest first, by URL. Live
+  /// streams report no duration, so nothing of them reaches [_progress] and
+  /// this is the only record that one was ever put on.
+  ///
+  /// One entry per channel: flicking through the same few channels should
+  /// leave a list of those few, not twenty copies of the last one.
+  final List<String> _recentLive = [];
+  final Set<String> _recentLiveUrls = {};
+  List<Channel>? _recentLiveChannels;
+  Future<void> _pendingRecentLive = Future.value();
+
   /// Both caches are capped so a long-running library cannot grow without
   /// bound; the least recently touched entries go first.
   static const _maxProgressEntries = 20000;
   static const _maxSeriesRemembered = 200;
+
+  /// How many live channels the Recently Viewed category holds.
+  static const maxRecentLive = 20;
   static const _maxRecommendationCacheEntries = 120;
 
   /// Far more than the recommendation cache holds, because every card that
@@ -471,10 +596,11 @@ class Library extends ChangeNotifier {
       for (final episode in entry.value) episode: entry.key,
   };
 
-  Map<String, Channel> _channelsOfKind(MediaKind kind) => {
-    for (final channel in channels)
-      if (channel.kind == kind) channel.url: channel,
-  };
+  Map<String, Channel> _channelsOfKind(MediaKind kind) =>
+      _kindByUrl.putIfAbsent(
+        kind,
+        () => {for (final channel in _allOfKind(kind)) channel.url: channel},
+      );
 
   bool _partWatched(String url) {
     final progress = _progress[url];
@@ -560,7 +686,21 @@ class Library extends ChangeNotifier {
   Future<void> rememberSeriesEpisodes(
     String seriesUrl,
     List<Channel> episodes,
-  ) {
+  ) => rememberManySeriesEpisodes({seriesUrl: episodes});
+
+  /// A catalogue refresh updates many series at once. Encode and persist each
+  /// cache once for the whole refresh instead of twice for every series.
+  Future<void> rememberManySeriesEpisodes(Map<String, List<Channel>> updates) {
+    if (updates.isEmpty) return Future.value();
+    for (final entry in updates.entries) {
+      _rememberSeriesEpisodes(entry.key, entry.value);
+    }
+    _visibleKindChannels.clear();
+    _revision++;
+    return Future.wait([_saveSeriesEpisodes(), _saveEpisodeChannels()]);
+  }
+
+  void _rememberSeriesEpisodes(String seriesUrl, List<Channel> episodes) {
     _seriesEpisodes
       ..remove(seriesUrl)
       ..[seriesUrl] = [for (final episode in episodes) episode.url];
@@ -572,7 +712,6 @@ class Library extends ChangeNotifier {
     _episodeChannels
       ..remove(seriesUrl)
       ..[seriesUrl] = List.of(episodes);
-    return Future.wait([_saveSeriesEpisodes(), _saveEpisodeChannels()]);
   }
 
   List<Channel>? knownEpisodesForSeries(String seriesUrl) {
@@ -737,11 +876,16 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _saveEpisodeChannels() {
-    final payload = jsonEncode({
-      for (final entry in _episodeChannels.entries)
-        entry.key: [for (final episode in entry.value) episode.toJson()],
-    });
+    // Lists are replaced, never mutated, so a shallow snapshot owns this save.
+    final snapshot = Map<String, List<Channel>>.of(_episodeChannels);
+    final count = snapshot.values.fold(
+      0,
+      (sum, episodes) => sum + episodes.length,
+    );
     final operation = _pendingEpisodeChannels.then((_) async {
+      final payload = count < 500
+          ? _encodeEpisodeChannels(snapshot)
+          : await compute(_encodeEpisodeChannels, snapshot);
       if (!await preferences.setString(_episodeChannelsKey, payload)) {
         throw StateError('Could not save series episode details.');
       }
@@ -802,7 +946,12 @@ class Library extends ChangeNotifier {
     while (_progress.length > _maxProgressEntries) {
       _progress.remove(_progress.keys.first);
     }
-    if (notify) notifyListeners();
+    _visibleKindChannels.clear();
+    if (notify) {
+      notifyListeners();
+    } else {
+      _revision++;
+    }
     return _saveProgress();
   }
 
@@ -906,18 +1055,18 @@ class Library extends ChangeNotifier {
 
   /// The catalogue of one kind, less any fully watched series while the
   /// viewer has chosen to hide those.
-  List<Channel> channelsOfKind(MediaKind kind) => channels
-      .where(
-        (channel) =>
-            channel.kind == kind &&
-            !(hideWatchedSeries &&
-                kind == MediaKind.series &&
-                isSeriesWatched(channel.url)),
-      )
-      .toList();
+  List<Channel> channelsOfKind(MediaKind kind) {
+    final all = _allOfKind(kind);
+    if (!hideWatchedSeries || kind != MediaKind.series) return all;
+    return _visibleKindChannels.putIfAbsent(
+      kind,
+      () => List.unmodifiable(
+        all.where((channel) => !isSeriesWatched(channel.url)),
+      ),
+    );
+  }
 
-  int countOfKind(MediaKind kind) =>
-      channels.where((channel) => channel.kind == kind).length;
+  int countOfKind(MediaKind kind) => _allOfKind(kind).length;
 
   /// The favourite channels in display order, skipping any that the current
   /// playlist no longer contains.
@@ -1006,9 +1155,9 @@ class Library extends ChangeNotifier {
 
   /// Writes only the favourites. Starring and reordering are the two things
   /// done repeatedly on a remote, and neither touches the channel list.
-  Future<void> _saveFavorites() {
+  Future<void> _saveFavorites({bool notify = true}) {
     final payload = jsonEncode(favorites);
-    notifyListeners();
+    if (notify) notifyListeners();
     final operation = _pendingFavorites.then((_) async {
       if (!await preferences.setString(_favoritesKey, payload)) {
         throw StateError('Could not save your favourites.');
@@ -1018,24 +1167,104 @@ class Library extends ChangeNotifier {
     return operation;
   }
 
+  /// The live channels most recently watched, newest first, resolved against
+  /// the current playlist. A channel the provider has since dropped simply
+  /// falls out of the list rather than leaving a tile that cannot be played.
+  ///
+  /// Rebuilt only when something changes it: the catalogue browser asks for
+  /// this every time its list is rebuilt.
+  List<Channel> get recentlyViewedLive {
+    final cached = _recentLiveChannels;
+    if (cached != null) return cached;
+    final byUrl = _channelsOfKind(MediaKind.live);
+    return _recentLiveChannels = [for (final url in _recentLive) ?byUrl[url]];
+  }
+
+  /// Notes that [channel] was put on, for the Recently Viewed category.
+  ///
+  /// Only live channels are recorded. A film or an episode is remembered by
+  /// what has been watched of it, which In Progress already carries.
+  ///
+  /// Watching a channel again moves it to the head rather than adding a
+  /// second entry, so the list holds the last [maxRecentLive] *distinct*
+  /// channels however many times they were flicked between.
+  Future<void> recordLiveView(Channel channel) {
+    if (channel.kind != MediaKind.live) return Future.value();
+    if (_recentLive.firstOrNull == channel.url) return Future.value();
+    if (_recentLiveUrls.remove(channel.url)) _recentLive.remove(channel.url);
+    _recentLive.insert(0, channel.url);
+    _recentLiveUrls.add(channel.url);
+    while (_recentLive.length > maxRecentLive) {
+      _recentLiveUrls.remove(_recentLive.removeLast());
+    }
+    _recentLiveChannels = null;
+    return _saveRecentLive();
+  }
+
+  /// Forgets every recently viewed channel.
+  Future<void> clearRecentlyViewedLive() {
+    if (_recentLive.isEmpty) return Future.value();
+    _recentLive.clear();
+    _recentLiveUrls.clear();
+    _recentLiveChannels = null;
+    return _saveRecentLive();
+  }
+
+  /// Takes the stored order as given, less duplicates and anything past the
+  /// cap, so a hand-edited or older payload cannot leave the list inconsistent
+  /// with what [recordLiveView] maintains.
+  void _setRecentLive(Iterable<String> urls) {
+    _recentLive.clear();
+    _recentLiveUrls.clear();
+    _recentLiveChannels = null;
+    for (final url in urls) {
+      if (_recentLive.length >= maxRecentLive) break;
+      if (_recentLiveUrls.add(url)) _recentLive.add(url);
+    }
+  }
+
+  Future<void> _saveRecentLive() {
+    final payload = jsonEncode(_recentLive);
+    // The catalogue browser caches its list against the revision, so the
+    // Recently Viewed category has to count as a change to the library for
+    // the new channel to reach the list it is showing.
+    _revision++;
+    notifyListeners();
+    final operation = _pendingRecentLive.then((_) async {
+      if (!await preferences.setString(_recentLiveKey, payload)) {
+        throw StateError('Could not save your recently viewed channels.');
+      }
+    });
+    _pendingRecentLive = operation.catchError((Object _) {});
+    return operation;
+  }
+
   Future<void> _save() {
-    final payload = jsonEncode({
-      'channels': channels.map((channel) => channel.toJson()).toList(),
-      'favorites': favorites,
+    final snapshot = <String, dynamic>{
+      'channels': channels,
+      'favorites': List<String>.of(favorites),
       'sourceName': sourceName,
       'lastRefresh': lastRefresh?.millisecondsSinceEpoch,
-    });
-    final favoritePayload = jsonEncode(favorites);
+    };
     final savedAccount = account;
     notifyListeners();
     final operation = _pending.then((_) async {
-      if (!await preferences.setString('library.v1', payload)) {
+      final payload = (snapshot['channels'] as List).length < 500
+          ? _encodeCatalogue(snapshot)
+          : await compute(_encodeCatalogue, snapshot);
+      final store = _catalogueStore;
+      if (store != null) {
+        await store.write(payload);
+        if (preferences.containsKey('library.v1') &&
+            !await preferences.remove('library.v1')) {
+          throw StateError('Could not finish moving the catalogue.');
+        }
+      } else if (!await preferences.setString('library.v1', payload)) {
         throw StateError('Could not save the library.');
       }
-      // Kept in step with the payload above, which an import can prune.
-      if (!await preferences.setString(_favoritesKey, favoritePayload)) {
-        throw StateError('Could not save your favourites.');
-      }
+      // Favourite changes can finish while the catalogue encodes. Queue the
+      // latest favourites so an older import cannot overwrite a newer star.
+      await _saveFavorites(notify: false);
       final stored = savedAccount == null
           ? await preferences.remove('xtream.account')
           : await preferences.setString(
@@ -1048,3 +1277,26 @@ class Library extends ChangeNotifier {
     return operation;
   }
 }
+
+Map<String, dynamic> _decodeCatalogue(String saved) {
+  final json = jsonDecode(saved) as Map<String, dynamic>;
+  json['channels'] = (json['channels'] as List)
+      .map((item) => Channel.fromJson(Map<String, dynamic>.from(item as Map)))
+      .where((channel) => networkUri(channel.url) != null)
+      .toList();
+  return json;
+}
+
+String _encodeCatalogue(Map<String, dynamic> snapshot) => jsonEncode({
+  ...snapshot,
+  'channels': [
+    for (final channel in snapshot['channels'] as List<Channel>)
+      channel.toJson(),
+  ],
+});
+
+String _encodeEpisodeChannels(Map<String, List<Channel>> snapshot) =>
+    jsonEncode({
+      for (final entry in snapshot.entries)
+        entry.key: [for (final episode in entry.value) episode.toJson()],
+    });
