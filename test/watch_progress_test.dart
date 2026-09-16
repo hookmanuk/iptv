@@ -5,6 +5,7 @@ import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
 import 'package:iptv/playback.dart';
+import 'package:iptv/subtitle_preferences.dart';
 import 'package:iptv/xtream_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -314,6 +315,47 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('every episode receives its series subtitle preferences', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    const saved = SubtitlePreferences(
+      enabled: true,
+      language: 'eng',
+      name: 'English',
+      textScale: 1.4,
+      verticalPosition: 0.5,
+    );
+    await store.setSubtitlePreferences(series.url, saved);
+    SubtitlePreferences? received;
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        seriesLoader: (_, _) async => episodes(2),
+        playbackBuilder: (request) {
+          received = request.subtitlePreferences;
+          return const SizedBox.shrink();
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+    await tester.tap(episodeRow(2));
+    await tester.pumpAndSettle();
+
+    expect(received?.enabled, isTrue);
+    expect(received?.language, 'eng');
+    expect(received?.textScale, 1.4);
+    expect(received?.verticalPosition, 0.5);
+  });
+
   testWidgets('the menu marks every episode up to the chosen one', (
     tester,
   ) async {
@@ -531,7 +573,9 @@ void main() {
   ) async {
     final store = await makeLibrary();
     var toggles = 0;
-    var subtitleToggles = 0;
+    final subtitleSelections = <String?>[];
+    final subtitleAppearances = <(double, double)>[];
+    var subtitleTracksSeeded = false;
     final seeks = <Duration>[];
     await tester.binding.setSurfaceSize(const Size(1000, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -542,9 +586,28 @@ void main() {
           request.controller.bind(
             togglePlayback: () async => toggles++,
             seekBy: (delta) async => seeks.add(delta),
-            toggleSubtitles: () async => subtitleToggles++,
+            toggleSubtitles: () async {},
+            selectSubtitle: (id) async => subtitleSelections.add(id),
+            setSubtitleAppearance: (size, position) async =>
+                subtitleAppearances.add((size, position)),
           );
-          request.controller.update(subtitlesAvailable: true);
+          if (!subtitleTracksSeeded) {
+            subtitleTracksSeeded = true;
+            request.controller.updateSubtitleTracks(const [
+              PlaybackSubtitleTrack(
+                id: 'english',
+                language: 'eng',
+                name: 'English',
+                selected: false,
+              ),
+              PlaybackSubtitleTrack(
+                id: 'spanish',
+                language: 'spa',
+                name: 'Spanish',
+                selected: false,
+              ),
+            ]);
+          }
           return const SizedBox.shrink();
         },
       ),
@@ -560,7 +623,68 @@ void main() {
     await tester.tap(find.byTooltip('Pause'));
     await tester.tap(find.byTooltip('Back 30 seconds'));
     await tester.tap(find.byTooltip('Forward 30 seconds'));
-    await tester.tap(find.byTooltip('Turn subtitles on'));
+    await tester.tap(find.byTooltip('Subtitle settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('English'), findsOneWidget);
+    expect(find.text('Spanish'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    final focusedContext = FocusManager.instance.primaryFocus?.context;
+    expect(focusedContext, isNotNull);
+    expect(
+      find.ancestor(
+        of: find.byElementPredicate(
+          (element) => identical(element, focusedContext),
+        ),
+        matching: find.byType(Dialog),
+      ),
+      findsOneWidget,
+      reason: 'the toolbar timeout must not steal focus from the dialog',
+    );
+    final fontFocus = tester
+        .widget<Slider>(find.byKey(const Key('subtitle-font-size')))
+        .focusNode!;
+    final positionFocus = tester
+        .widget<Slider>(find.byKey(const Key('subtitle-vertical-position')))
+        .focusNode!;
+    for (var i = 0; i < 3; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+    }
+    expect(
+      fontFocus.hasPrimaryFocus,
+      isTrue,
+      reason: 'Down from the track list must focus the font-size slider',
+    );
+    final appearancesBeforeDown = subtitleAppearances.length;
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(positionFocus.hasPrimaryFocus, isTrue);
+    expect(
+      subtitleAppearances.length,
+      appearancesBeforeDown,
+      reason: 'Down traverses instead of changing the font-size slider',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    expect(fontFocus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(subtitleAppearances.length, appearancesBeforeDown + 1);
+    await tester.tap(find.byKey(const ValueKey('subtitle-track-english')));
+    await tester.drag(
+      find.byKey(const Key('subtitle-font-size')),
+      const Offset(80, 0),
+    );
+    await tester.drag(
+      find.byKey(const Key('subtitle-vertical-position')),
+      const Offset(80, 0),
+    );
+    final appearanceBeforeClose = subtitleAppearances.last;
+    final appearancesBeforeClose = subtitleAppearances.length;
+    await tester.tap(find.byTooltip('Close subtitle settings'));
+    await tester.pumpAndSettle();
+    expect(subtitleAppearances.length, appearancesBeforeClose + 1);
+    expect(subtitleAppearances.last, appearanceBeforeClose);
     await tester.sendKeyEvent(LogicalKeyboardKey.mediaPlayPause);
     // While the control bar is up the directional buttons belong to it: a
     // remote has no other way to move between its buttons.
@@ -583,7 +707,8 @@ void main() {
       Duration(seconds: -30),
       Duration(seconds: 30),
     ]);
-    expect(subtitleToggles, 1);
+    expect(subtitleSelections, ['english']);
+    expect(subtitleAppearances, isNotEmpty);
     // Skipping leaves the picture clear, so the next press skips again.
     expect(
       tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity,

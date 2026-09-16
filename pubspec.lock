@@ -28,10 +28,9 @@ packages:
   better_native_video_player:
     dependency: "direct main"
     description:
-      name: better_native_video_player
-      sha256: "0e2a176a6925d09a4f19974a616ff579151f8986a20cf8859656ccee85072432"
-      url: "https://pub.dev"
-    source: hosted
+      path: "packages/better_native_video_player"
+      relative: true
+    source: path
     version: "1.5.3"
   boolean_selector:
     dependency: transitive

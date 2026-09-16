@@ -1,5 +1,5 @@
 {
-    "version": "1.0.2",
-    "build": 61,
-    "notes": "Recently Viewed Channels added."
+    "version": "1.0.6",
+    "build": 70,
+    "notes": "Subtitle controls work with remote focus, persist after closing, and can place captions in letterbox bars."
 }

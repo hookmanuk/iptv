@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'channel.dart';
 import 'card_font_size.dart';
 import 'catalogue_store.dart';
+import 'subtitle_preferences.dart';
 import 'xtream_api.dart';
 
 /// How much of an item must be seen before it counts as watched, and so before
@@ -177,6 +178,14 @@ class Library extends ChangeNotifier {
           if (rate != null && rate > 1) _displayRates[entry.key] = rate;
         }
       }
+      final savedSubtitles = preferences.getString(_subtitlePreferencesKey);
+      if (savedSubtitles != null) {
+        final json = jsonDecode(savedSubtitles) as Map<String, dynamic>;
+        for (final entry in json.entries) {
+          final setting = SubtitlePreferences.fromJson(entry.value);
+          if (setting != null) _subtitlePreferences[entry.key] = setting;
+        }
+      }
       final savedProgress = preferences.getString('progress.v1');
       if (savedProgress != null) {
         final json = jsonDecode(savedProgress) as Map<String, dynamic>;
@@ -268,6 +277,10 @@ class Library extends ChangeNotifier {
   /// Refresh rates chosen by hand, under their own key so that saving one
   /// does not rewrite the channel list.
   static const _displayRatesKey = 'display.v1';
+
+  /// Subtitle choices and presentation, keyed by a series URL (or by the
+  /// media URL for something that is not an episode).
+  static const _subtitlePreferencesKey = 'subtitles.v1';
 
   final SharedPreferences preferences;
   final CatalogueStore? _catalogueStore;
@@ -376,6 +389,9 @@ class Library extends ChangeNotifier {
   /// judged once never has to be judged again.
   final Map<String, double> _displayRates = {};
   Future<void> _pendingDisplayRates = Future.value();
+
+  final Map<String, SubtitlePreferences> _subtitlePreferences = {};
+  Future<void> _pendingSubtitlePreferences = Future.value();
   String? loadError;
   Future<void> _pending = Future.value();
 
@@ -465,6 +481,28 @@ class Library extends ChangeNotifier {
       }
     });
     _pendingDisplayRates = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  SubtitlePreferences subtitlePreferencesFor(String mediaKey) =>
+      _subtitlePreferences[mediaKey] ?? const SubtitlePreferences();
+
+  Future<void> setSubtitlePreferences(
+    String mediaKey,
+    SubtitlePreferences value,
+  ) {
+    _subtitlePreferences[mediaKey] = value;
+    notifyListeners();
+    final payload = jsonEncode({
+      for (final entry in _subtitlePreferences.entries)
+        entry.key: entry.value.toJson(),
+    });
+    final operation = _pendingSubtitlePreferences.then((_) async {
+      if (!await preferences.setString(_subtitlePreferencesKey, payload)) {
+        throw StateError('Could not save subtitle settings.');
+      }
+    });
+    _pendingSubtitlePreferences = operation.catchError((Object _) {});
     return operation;
   }
 

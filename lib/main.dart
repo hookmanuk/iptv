@@ -22,6 +22,7 @@ import 'remote_search_field.dart';
 import 'refresh_progress.dart';
 import 'refresh_progress_dialog.dart';
 import 'settings_screen.dart';
+import 'subtitle_preferences.dart';
 import 'system_channel.dart';
 import 'tmdb_api.dart';
 import 'tmdb_details.dart';
@@ -33,6 +34,283 @@ import 'xtream_login_dialog.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const _Startup());
+}
+
+class _SubtitleSettingsDialog extends StatefulWidget {
+  const _SubtitleSettingsDialog({
+    required this.controller,
+    required this.initial,
+    required this.onPreview,
+    required this.onPersist,
+  });
+
+  final PlaybackController controller;
+  final SubtitlePreferences initial;
+  final ValueChanged<SubtitlePreferences> onPreview;
+  final ValueChanged<SubtitlePreferences> onPersist;
+
+  @override
+  State<_SubtitleSettingsDialog> createState() =>
+      _SubtitleSettingsDialogState();
+}
+
+class _SubtitleSettingsDialogState extends State<_SubtitleSettingsDialog> {
+  late SubtitlePreferences _value = widget.initial;
+
+  List<PlaybackSubtitleTrack> _orderedTracks() {
+    final tracks = widget.controller.subtitleTracks.toList();
+    final primary = preferredEnglishTrack(
+      tracks,
+      language: (track) => track.language,
+      name: (track) => track.name,
+    );
+    tracks.sort((left, right) {
+      if (left.selected != right.selected) return left.selected ? -1 : 1;
+      if (primary != null) {
+        if (left.id == primary.id) return -1;
+        if (right.id == primary.id) return 1;
+      }
+      return left.label.toLowerCase().compareTo(right.label.toLowerCase());
+    });
+    return tracks;
+  }
+
+  void _preview(SubtitlePreferences value) {
+    setState(() => _value = value);
+    widget.onPreview(value);
+  }
+
+  void _persist(SubtitlePreferences value) {
+    _value = value;
+    widget.onPersist(value);
+  }
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    alignment: Alignment.centerRight,
+    insetPadding: const EdgeInsets.all(24),
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 420, maxHeight: 680),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 16),
+        child: AnimatedBuilder(
+          animation: widget.controller,
+          builder: (context, _) {
+            final tracks = _orderedTracks();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Subtitles',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Close subtitle settings',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      ListTile(
+                        key: const Key('subtitle-off'),
+                        autofocus: widget.controller.selectedSubtitleId == null,
+                        leading: Icon(
+                          widget.controller.selectedSubtitleId == null
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_unchecked,
+                        ),
+                        title: const Text('Off'),
+                        onTap: () {
+                          final next = _value.disabled();
+                          setState(() => _value = next);
+                          unawaited(widget.controller.selectSubtitle(null));
+                          _persist(next);
+                        },
+                      ),
+                      for (final track in tracks)
+                        ListTile(
+                          key: ValueKey('subtitle-track-${track.id}'),
+                          autofocus: track.selected,
+                          leading: Icon(
+                            track.selected
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_unchecked,
+                          ),
+                          title: Text(track.label),
+                          subtitle:
+                              track.language.trim().isNotEmpty &&
+                                  track.language.toLowerCase() !=
+                                      track.label.toLowerCase()
+                              ? Text(track.language)
+                              : null,
+                          onTap: () {
+                            final next = _value.withTrack(
+                              language: track.language,
+                              name: track.name,
+                            );
+                            setState(() => _value = next);
+                            unawaited(
+                              widget.controller.selectSubtitle(track.id),
+                            );
+                            _persist(next);
+                          },
+                        ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 24),
+                Text('Font size · ${(_value.textScale * 100).round()}%'),
+                _SubtitleSlider(
+                  sliderKey: const Key('subtitle-font-size'),
+                  focusKey: const Key('subtitle-font-size-focus'),
+                  value: _value.textScale,
+                  min: 0.5,
+                  max: 2.0,
+                  divisions: 30,
+                  label: '${(_value.textScale * 100).round()}%',
+                  onChanged: (value) =>
+                      _preview(_value.copyWith(textScale: value)),
+                  onChangeEnd: (value) =>
+                      _persist(_value.copyWith(textScale: value)),
+                ),
+                Text(
+                  'Edge offset · ${(_value.verticalPosition * 100).round()}%',
+                ),
+                Row(
+                  children: [
+                    const Text('Original'),
+                    Expanded(
+                      child: _SubtitleSlider(
+                        sliderKey: const Key('subtitle-vertical-position'),
+                        focusKey: const Key('subtitle-vertical-position-focus'),
+                        value: _value.verticalPosition,
+                        min: 0.0,
+                        max: 1.0,
+                        divisions: 40,
+                        label: '${(_value.verticalPosition * 100).round()}%',
+                        onChanged: (value) =>
+                            _preview(_value.copyWith(verticalPosition: value)),
+                        onChangeEnd: (value) =>
+                            _persist(_value.copyWith(verticalPosition: value)),
+                      ),
+                    ),
+                    const Text('Edges'),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  );
+}
+
+/// A slider whose television-remote behaviour matches the surrounding menu:
+/// Left/Right adjust the value, while Up/Down leave the slider and continue
+/// through the dialog. Flutter's stock slider consumes all four directions.
+class _SubtitleSlider extends StatefulWidget {
+  const _SubtitleSlider({
+    required this.sliderKey,
+    required this.focusKey,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.label,
+    required this.onChanged,
+    required this.onChangeEnd,
+  });
+
+  final Key sliderKey;
+  final Key focusKey;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String label;
+  final ValueChanged<double> onChanged;
+  final ValueChanged<double> onChangeEnd;
+
+  @override
+  State<_SubtitleSlider> createState() => _SubtitleSliderState();
+}
+
+class _SubtitleSliderState extends State<_SubtitleSlider> {
+  late final FocusNode _focusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode = FocusNode(
+      debugLabel: 'subtitle slider',
+      onKeyEvent: _onKeyEvent,
+    );
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      FocusScope.of(context).focusInDirection(
+        key == LogicalKeyboardKey.arrowUp
+            ? TraversalDirection.up
+            : TraversalDirection.down,
+      );
+      return KeyEventResult.handled;
+    }
+    if (key != LogicalKeyboardKey.arrowLeft &&
+        key != LogicalKeyboardKey.arrowRight) {
+      return KeyEventResult.ignored;
+    }
+    final step = (widget.max - widget.min) / widget.divisions;
+    final value =
+        (widget.value + (key == LogicalKeyboardKey.arrowLeft ? -step : step))
+            .clamp(widget.min, widget.max);
+    widget.onChanged(value);
+    widget.onChangeEnd(value);
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => KeyedSubtree(
+    key: widget.focusKey,
+    child: Listener(
+      onPointerDown: (_) => _focusNode.requestFocus(),
+      child: Slider(
+        key: widget.sliderKey,
+        focusNode: _focusNode,
+        value: widget.value,
+        min: widget.min,
+        max: widget.max,
+        divisions: widget.divisions,
+        label: widget.label,
+        onChanged: widget.onChanged,
+        onChangeEnd: widget.onChangeEnd,
+      ),
+    ),
+  );
 }
 
 /// Paint immediately while disk reads and catalogue decoding are in flight.
@@ -102,6 +380,7 @@ class PlaybackRequest {
     required this.onErrorChanged,
     required this.controller,
     required this.matchDisplay,
+    required this.subtitlePreferences,
   });
 
   final Channel channel;
@@ -116,6 +395,7 @@ class PlaybackRequest {
   /// Puts the display into the right refresh rate once the stream is running,
   /// given what the player itself could read.
   final Future<void> Function(double? playerFrameRate) matchDisplay;
+  final SubtitlePreferences subtitlePreferences;
 }
 
 /// Builds the video surface. Replaceable so the screen around the player can
@@ -1438,6 +1718,50 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final matched = await SystemChannel.setRefreshRate(chosen.rate!);
     _reportDisplay(matched ? '${_rate(chosen.rate!)}Hz' : null);
+  }
+
+  Future<void> _showSubtitleSettings(Channel channel) async {
+    final mediaKey = _selectedSeries?.url ?? channel.url;
+    var preference = widget.library.subtitlePreferencesFor(mediaKey);
+    // The controls' fade timer normally hands focus back to the video. While
+    // this modal is open that would strand a remote user inside an unfocused
+    // dialog, so the timer stands down until the route has closed.
+    _controlsTimer?.cancel();
+    _controlsTimer = null;
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black26,
+      builder: (dialogContext) => _SubtitleSettingsDialog(
+        controller: _playbackController,
+        initial: preference,
+        onPreview: (value) {
+          preference = value;
+          unawaited(
+            _playbackController.setSubtitleAppearance(
+              textScale: value.textScale,
+              verticalPosition: value.verticalPosition,
+            ),
+          );
+        },
+        onPersist: (value) {
+          preference = value;
+          unawaited(
+            widget.library
+                .setSubtitlePreferences(mediaKey, value)
+                .catchError((Object _) {}),
+          );
+        },
+      ),
+    );
+    if (mounted && _selected?.url == channel.url) {
+      // Closing a modal can recreate Android's platform view. Reassert the
+      // final preview immediately so captions cannot fall back to defaults.
+      await _playbackController.setSubtitleAppearance(
+        textScale: preference.textScale,
+        verticalPosition: preference.verticalPosition,
+      );
+      _showControls();
+    }
   }
 
   Future<MediaInfo> _loadMediaInfo(
@@ -4423,6 +4747,9 @@ class _HomeScreenState extends State<HomeScreen> {
               controller: _playbackController,
               matchDisplay: (playerFrameRate) =>
                   _matchDisplay(channel, playerFrameRate),
+              subtitlePreferences: widget.library.subtitlePreferencesFor(
+                _selectedSeries?.url ?? channel.url,
+              ),
             );
             final build = widget.playbackBuilder;
             return build != null
@@ -4435,6 +4762,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     onErrorChanged: request.onErrorChanged,
                     controller: request.controller,
                     matchDisplay: request.matchDisplay,
+                    subtitlePreferences: request.subtitlePreferences,
                   );
           },
         ),
@@ -4565,16 +4893,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                         ),
                                       ),
                                     IconButton(
-                                      tooltip:
-                                          _playbackController.subtitlesEnabled
-                                          ? 'Turn subtitles off'
-                                          : 'Turn subtitles on',
+                                      key: const Key('subtitle-settings'),
+                                      tooltip: 'Subtitle settings',
                                       onPressed:
                                           _playbackController.hasSubtitles
-                                          ? () => unawaited(
-                                              _playbackController
-                                                  .toggleSubtitles(),
-                                            )
+                                          ? () => _showSubtitleSettings(channel)
                                           : null,
                                       icon: Icon(
                                         _playbackController.subtitlesEnabled
