@@ -26,7 +26,7 @@ TMDB_API_KEY=api-key
         expect(
           request.url.toString(),
           'https://api.themoviedb.org/3/trending/movie/week'
-              '?language=en-US&page=1',
+          '?language=en-US&page=1',
         );
         expect(request.headers['Authorization'], 'Bearer read-token');
         return http.Response(
@@ -70,9 +70,8 @@ TMDB_API_KEY=api-key
       client,
       readAccessToken: 'read-token',
     ).trending(MediaKind.movie);
-    double? scoreOf(String title) => items
-        .firstWhere((item) => item.titles.contains(title))
-        .rating;
+    double? scoreOf(String title) =>
+        items.firstWhere((item) => item.titles.contains(title)).rating;
 
     expect(scoreOf('scored'), closeTo(7.83, 0.001));
     // A title TMDB has not scored, and one scored off the scale, carry none.
@@ -83,8 +82,7 @@ TMDB_API_KEY=api-key
 
   test('drops titles that have not been released yet', () async {
     final tomorrow = DateTime.now().add(const Duration(days: 1));
-    String date(DateTime value) =>
-        value.toIso8601String().substring(0, 10);
+    String date(DateTime value) => value.toIso8601String().substring(0, 10);
     final client = MockClient(
       (request) async => http.Response(
         jsonEncode({
@@ -114,10 +112,11 @@ TMDB_API_KEY=api-key
     // Five full pages of twenty, dated a day apart, so page one holds the
     // newest titles and page five the oldest.
     final pages = <int>[];
-    String dayBefore(int days) => DateTime(2026, 1, 1)
-        .subtract(Duration(days: days))
-        .toIso8601String()
-        .substring(0, 10);
+    String dayBefore(int days) => DateTime(
+      2026,
+      1,
+      1,
+    ).subtract(Duration(days: days)).toIso8601String().substring(0, 10);
     final client = MockClient((request) async {
       final page = int.parse(request.url.queryParameters['page']!);
       pages.add(page);
@@ -208,6 +207,7 @@ TMDB_API_KEY=api-key
 
   test('normalizes catalogue release years and punctuation', () {
     expect(normalizeMediaTitle('Dune: Part Two (2024)'), 'dune part two');
+    expect(normalizeMediaTitle('The Paper (2025) (2025)'), 'the paper');
     expect(
       normalizeMediaTitle('Johnson & Friends [2026]'),
       'johnson and friends',

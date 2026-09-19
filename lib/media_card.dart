@@ -37,6 +37,7 @@ class MediaCard extends StatefulWidget {
     this.fontScale = 1,
     this.keyPrefix = 'card',
     this.details,
+    this.greyedOut = false,
   });
 
   final Channel channel;
@@ -85,6 +86,10 @@ class MediaCard extends StatefulWidget {
   /// told when the answer lands, so a row fills its certificates in as it
   /// settles rather than waiting on them. Null where TMDB is unconfigured.
   final TmdbDetails? details;
+
+  /// A saved TMDB title which is not in the IPTV catalogue yet keeps its
+  /// artwork visible, but drained of colour until a catalogue match appears.
+  final bool greyedOut;
 
   /// Moves this card's channel [delta] places through the favourites, which
   /// Shift with an arrow key does without turning reorder mode on. Null for
@@ -354,28 +359,54 @@ class _MediaCardState extends State<MediaCard> {
             padding: EdgeInsets.all(inset),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(10 * widget.scale),
-              child: ColoredBox(
-                color: const Color(0xFF202A36),
-                child: live
-                    // A live channel's logo is a square badge rather than a
-                    // poster, so it is fitted in the middle of the space with
-                    // the same margin around it that a poster has around it.
-                    ? Padding(
-                        padding: EdgeInsets.all(inset),
-                        child: ChannelLogo(
+              child: ColorFiltered(
+                colorFilter: widget.greyedOut
+                    ? const ColorFilter.matrix(<double>[
+                        0.2126,
+                        0.7152,
+                        0.0722,
+                        0,
+                        0,
+                        0.2126,
+                        0.7152,
+                        0.0722,
+                        0,
+                        0,
+                        0.2126,
+                        0.7152,
+                        0.0722,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0.62,
+                        0,
+                      ])
+                    : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+                child: ColoredBox(
+                  color: const Color(0xFF202A36),
+                  child: live
+                      // A live channel's logo is a square badge rather than a
+                      // poster, so it is fitted in the middle of the space with
+                      // the same margin around it that a poster has around it.
+                      ? Padding(
+                          padding: EdgeInsets.all(inset),
+                          child: ChannelLogo(
+                            channel: channel,
+                            size: 52 * widget.scale,
+                            label: channel.episodeLabel,
+                          ),
+                        )
+                      // Everything else fills the space, cropped where its own
+                      // shape does not match.
+                      : ChannelLogo(
                           channel: channel,
                           size: 52 * widget.scale,
                           label: channel.episodeLabel,
+                          fit: BoxFit.cover,
                         ),
-                      )
-                    // Everything else fills the space, cropped where its own
-                    // shape does not match.
-                    : ChannelLogo(
-                        channel: channel,
-                        size: 52 * widget.scale,
-                        label: channel.episodeLabel,
-                        fit: BoxFit.cover,
-                      ),
+                ),
               ),
             ),
           ),
@@ -549,6 +580,7 @@ class MediaRow extends StatefulWidget {
     required this.title,
     required this.itemCount,
     required this.itemBuilder,
+    this.titleTrailing,
     this.trailing,
     this.message,
     this.child,
@@ -562,6 +594,9 @@ class MediaRow extends StatefulWidget {
   final String title;
   final int itemCount;
   final NullableIndexedWidgetBuilder itemBuilder;
+
+  /// A control shown immediately after this row's title.
+  final Widget? titleTrailing;
 
   /// A control that belongs to this row's heading, such as the Done button
   /// that leaves reorder mode.
@@ -660,12 +695,22 @@ class _MediaRowState extends State<MediaRow>
         child: Row(
           children: [
             Expanded(
-              child: Text(
-                widget.title,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  letterSpacing: 2,
-                  color: Colors.white54,
-                ),
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      widget.title,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        letterSpacing: 2,
+                        color: Colors.white54,
+                      ),
+                    ),
+                  ),
+                  if (widget.titleTrailing != null) ...[
+                    const SizedBox(width: 6),
+                    widget.titleTrailing!,
+                  ],
+                ],
               ),
             ),
             ?widget.trailing,

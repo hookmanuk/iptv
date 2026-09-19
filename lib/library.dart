@@ -5,6 +5,7 @@ import 'channel.dart';
 import 'card_font_size.dart';
 import 'catalogue_store.dart';
 import 'subtitle_preferences.dart';
+import 'upcoming.dart';
 import 'xtream_api.dart';
 
 /// How much of an item must be seen before it counts as watched, and so before
@@ -210,6 +211,13 @@ class Library extends ChangeNotifier {
           (jsonDecode(savedNotInterested) as List).cast<String>(),
         );
       }
+      final savedUpcoming = preferences.getString(_upcomingKey);
+      if (savedUpcoming != null) {
+        final values = jsonDecode(savedUpcoming);
+        if (values is List) {
+          _upcoming.addAll(values.map(UpcomingItem.fromJson).nonNulls);
+        }
+      }
       final savedRecommendationCache = preferences.getString(
         _recommendationCacheKey,
       );
@@ -269,6 +277,7 @@ class Library extends ChangeNotifier {
   static const _notInterestedKey = 'recommendations.dismissed.v1';
   static const _recommendationCacheKey = 'recommendations.cache.v1';
   static const _titleDetailsKey = 'tmdb.details.v1';
+  static const _upcomingKey = 'upcoming.v1';
 
   /// Recently viewed live channels, under their own key: the list is written
   /// every time one is opened, and must not rewrite the channel list with it.
@@ -416,6 +425,11 @@ class Library extends ChangeNotifier {
   /// category never offers again.
   final Set<String> _notInterested = {};
   Future<void> _pendingNotInterested = Future.value();
+
+  /// TMDB titles the viewer is waiting for, in the order they were added.
+  final List<UpcomingItem> _upcoming = [];
+  List<UpcomingItem> get upcoming => List.unmodifiable(_upcoming);
+  Future<void> _pendingUpcoming = Future.value();
 
   /// TMDB answers for each watched title, by seed key, so a category that is
   /// opened repeatedly does not ask the same questions again. Ordered by how
@@ -1068,6 +1082,35 @@ class Library extends ChangeNotifier {
     if (!await preferences.setString(_recommendationSortKey, value)) {
       throw StateError('Could not save the recommendation sort order.');
     }
+  }
+
+  bool hasUpcoming(UpcomingItem item) =>
+      _upcoming.any((saved) => saved.key == item.key);
+
+  Future<void> addUpcoming(UpcomingItem item) async {
+    if (hasUpcoming(item)) return;
+    _upcoming.add(item);
+    notifyListeners();
+    return _saveUpcoming();
+  }
+
+  Future<void> removeUpcoming(UpcomingItem item) async {
+    final before = _upcoming.length;
+    _upcoming.removeWhere((saved) => saved.key == item.key);
+    if (_upcoming.length == before) return;
+    notifyListeners();
+    return _saveUpcoming();
+  }
+
+  Future<void> _saveUpcoming() {
+    final payload = jsonEncode([for (final item in _upcoming) item.toJson()]);
+    final operation = _pendingUpcoming.then((_) async {
+      if (!await preferences.setString(_upcomingKey, payload)) {
+        throw StateError('Could not save the upcoming list.');
+      }
+    });
+    _pendingUpcoming = operation.catchError((Object _) {});
+    return operation;
   }
 
   /// Records the refresh rate the app should run at. Null hands the choice

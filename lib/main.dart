@@ -28,6 +28,7 @@ import 'tmdb_api.dart';
 import 'tmdb_details.dart';
 import 'tmdb_people.dart';
 import 'tmdb_recommendations.dart';
+import 'upcoming.dart';
 import 'xtream_api.dart';
 import 'xtream_login_dialog.dart';
 
@@ -442,6 +443,7 @@ class IptvApp extends StatelessWidget {
     this.infoLoader,
     this.trendingLoader,
     this.recommendationLoader,
+    this.upcomingSearchLoader,
     this.tmdbCredentials = const TmdbCredentials(),
     this.tmdbDetails,
     this.updateDownloader,
@@ -459,6 +461,7 @@ class IptvApp extends StatelessWidget {
   final InfoLoader? infoLoader;
   final TrendingLoader? trendingLoader;
   final RecommendationLoader? recommendationLoader;
+  final UpcomingSearchLoader? upcomingSearchLoader;
   final TmdbCredentials tmdbCredentials;
 
   /// Who made each title and how it was certified. Left null outside tests,
@@ -512,6 +515,7 @@ class IptvApp extends StatelessWidget {
       infoLoader: infoLoader,
       trendingLoader: trendingLoader,
       recommendationLoader: recommendationLoader,
+      upcomingSearchLoader: upcomingSearchLoader,
       tmdbCredentials: tmdbCredentials,
       tmdbDetails: tmdbDetails,
       updateDownloader: updateDownloader,
@@ -532,6 +536,7 @@ class HomeScreen extends StatefulWidget {
     this.infoLoader,
     this.trendingLoader,
     this.recommendationLoader,
+    this.upcomingSearchLoader,
     this.tmdbCredentials = const TmdbCredentials(),
     this.tmdbDetails,
     this.updateDownloader,
@@ -549,6 +554,7 @@ class HomeScreen extends StatefulWidget {
   final InfoLoader? infoLoader;
   final TrendingLoader? trendingLoader;
   final RecommendationLoader? recommendationLoader;
+  final UpcomingSearchLoader? upcomingSearchLoader;
   final TmdbCredentials tmdbCredentials;
 
   /// Who made each title and how it was certified. Left null outside tests,
@@ -573,6 +579,8 @@ class _HomeRow {
     this.onRetry,
     this.favorites = false,
     this.live = false,
+    this.upcoming = const [],
+    this.onSearch,
   });
 
   final String title;
@@ -595,6 +603,159 @@ class _HomeRow {
   /// square badge rather than a poster, so the row is drawn to that height
   /// instead of leaving every card stranded in a poster's worth of space.
   final bool live;
+
+  /// TMDB records corresponding positionally to [items]. Non-empty only for
+  /// the Upcoming row, whose cards can exist without a playable channel.
+  final List<UpcomingItem> upcoming;
+  final VoidCallback? onSearch;
+}
+
+class _UpcomingSearchDialog extends StatefulWidget {
+  const _UpcomingSearchDialog({
+    required this.library,
+    required this.search,
+    required this.persist,
+  });
+
+  final Library library;
+  final UpcomingSearchLoader search;
+  final Future<void> Function(Future<void>) persist;
+
+  @override
+  State<_UpcomingSearchDialog> createState() => _UpcomingSearchDialogState();
+}
+
+class _UpcomingSearchDialogState extends State<_UpcomingSearchDialog> {
+  final _query = TextEditingController();
+  List<UpcomingItem> _results = const [];
+  bool _loading = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  Future<void> _search() async {
+    final query = _query.text.trim();
+    if (query.isEmpty || _loading) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final results = await widget.search(query);
+      if (mounted) setState(() => _results = results);
+    } on TmdbException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Unable to search TMDB.');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Add to Upcoming'),
+    content: SizedBox(
+      width: 620,
+      height: 520,
+      child: Column(
+        children: [
+          TextField(
+            key: const Key('upcoming-query'),
+            controller: _query,
+            autofocus: true,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _search(),
+            decoration: InputDecoration(
+              hintText: 'Search films and TV shows',
+              suffixIcon: IconButton(
+                key: const Key('upcoming-submit'),
+                tooltip: 'Search TMDB',
+                onPressed: _loading ? null : _search,
+                icon: const Icon(Icons.search_rounded),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (_loading) const LinearProgressIndicator(),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(_error!, textAlign: TextAlign.center),
+            ),
+          Expanded(
+            child: _results.isEmpty && !_loading && _error == null
+                ? const Center(
+                    child: Text(
+                      'Search TMDB, then add the title you are waiting for.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white54),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: _results.length,
+                    itemBuilder: (context, index) {
+                      final item = _results[index];
+                      final saved = widget.library.hasUpcoming(item);
+                      final date = item.releaseDate;
+                      final subtitle = [
+                        item.kind == MediaKind.movie ? 'Film' : kindLabelTv,
+                        if (date != null)
+                          formatReleaseDate(date.toIso8601String()),
+                      ].join(' · ');
+                      return ListTile(
+                        key: ValueKey('upcoming-result-${item.key}'),
+                        leading: SizedBox(
+                          width: 44,
+                          height: 66,
+                          child: ChannelLogo(
+                            channel: Channel(
+                              name: item.title,
+                              url: 'tmdb-search://${item.key}',
+                              logo: tmdbImageUrl(item.posterPath),
+                              kind: item.kind,
+                            ),
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        title: Text(item.title),
+                        subtitle: Text(subtitle),
+                        trailing: IconButton(
+                          tooltip: saved
+                              ? 'Remove from Upcoming'
+                              : 'Add to Upcoming',
+                          onPressed: () async {
+                            await widget.persist(
+                              saved
+                                  ? widget.library.removeUpcoming(item)
+                                  : widget.library.addUpcoming(item),
+                            );
+                            if (mounted) setState(() {});
+                          },
+                          icon: Icon(
+                            saved
+                                ? Icons.check_circle_rounded
+                                : Icons.add_circle_outline_rounded,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Done'),
+      ),
+    ],
+  );
 }
 
 class _HomeScreenState extends State<HomeScreen> {
@@ -741,6 +902,8 @@ class _HomeScreenState extends State<HomeScreen> {
   /// them may hold the shared focus node.
   final _homeScroll = ScrollController();
   final _homeReturnFocus = FocusNode(debugLabel: 'return home card');
+  final _upcomingSearchFocus = FocusNode(debugLabel: 'search Upcoming');
+  final _firstUpcomingFocus = FocusNode(debugLabel: 'first Upcoming card');
   double? _homeReturnOffset;
   String? _restoreHomeUrl;
   int? _restoreHomeRow;
@@ -765,6 +928,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// rows can hand the highlight to the row's first card rather than to
   /// whichever card the plain directional move finds under the old one.
   final _rowRegions = <String, FocusNode>{};
+  final _rowKeys = <String, GlobalKey>{};
+
+  GlobalKey _rowKey(String key) =>
+      _rowKeys.putIfAbsent(key, () => GlobalKey(debugLabel: 'home row $key'));
 
   FocusNode _rowRegion(String key) => _rowRegions.putIfAbsent(
     key,
@@ -778,10 +945,26 @@ class _HomeScreenState extends State<HomeScreen> {
   /// focused, where the row had been run along and left further down it.
   void _focusRowStart(String key) {
     _jumpTo(_rowScrolls[key], 0);
-    // The card builds during the scroll, so focus waits for the next frame.
+    // The card builds during the horizontal scroll, so revealing and focus
+    // both wait for the next frame. Reveal the whole row first: an empty row
+    // has no MediaCard to call showOnScreen when its search button is focused.
     _afterFrame(() {
       if (!mounted) return;
-      _firstFocusable(_rowRegion(key))?.requestFocus();
+      final rowContext = _rowKeys[key]?.currentContext;
+      final reveal = rowContext == null
+          ? Future<void>.value()
+          : Scrollable.ensureVisible(
+              rowContext,
+              alignment: 0,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+            );
+      unawaited(
+        reveal.then((_) {
+          if (!mounted) return;
+          _firstFocusable(_rowRegion(key))?.requestFocus();
+        }),
+      );
     });
   }
 
@@ -823,6 +1006,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _retryToken = 0;
   bool _watchedThresholdReached = false;
   bool _watchedBeforePlayback = false;
+  bool _upcomingClearedForPlayback = false;
 
   /// When the player last closed. Back is easy to press twice on a remote, and
   /// the second press would otherwise land on the browser behind and close it,
@@ -987,6 +1171,8 @@ class _HomeScreenState extends State<HomeScreen> {
       bounce.dispose();
     }
     _homeReturnFocus.dispose();
+    _upcomingSearchFocus.dispose();
+    _firstUpcomingFocus.dispose();
     _browserScroll.dispose();
     _seriesBackFocus.dispose();
     _browserReturnFocus.dispose();
@@ -1617,6 +1803,69 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   );
 
+  Future<List<UpcomingItem>> _searchUpcoming(String query) async {
+    final injected = widget.upcomingSearchLoader;
+    if (injected != null) return injected(query);
+    final client = http.Client();
+    try {
+      return await TmdbApi(
+        client,
+        readAccessToken: widget.tmdbCredentials.readAccessToken,
+        apiKey: widget.tmdbCredentials.apiKey,
+      ).searchUpcoming(query);
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> _showUpcomingSearch() async {
+    if (!widget.tmdbCredentials.configured &&
+        widget.upcomingSearchLoader == null &&
+        !TmdbApi.configured) {
+      _message('TMDB access has not been configured for this build.');
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _UpcomingSearchDialog(
+        library: widget.library,
+        search: _searchUpcoming,
+        persist: _persist,
+      ),
+    );
+  }
+
+  Future<void> _showUpcoming(UpcomingItem item) => showDialog<void>(
+    context: context,
+    builder: (_) => MediaInfoDialog(
+      channel: _upcomingChannel(item),
+      library: widget.library,
+      tmdb: _tmdbDetails,
+    ),
+  );
+
+  Future<void> _removeUpcoming(UpcomingItem item) async {
+    final remove = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Remove from Upcoming?'),
+        content: Text(item.title),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (remove == true) await _persist(widget.library.removeUpcoming(item));
+  }
+
   /// What can be learned about the stream's frame rate without opening the
   /// stream itself: an episode carries it from the series listing, a film is
   /// worth one metadata request, and an HLS playlist declares it outright.
@@ -1966,6 +2215,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _resumeAt = widget.library.resumePoint(channel.url);
       _watchedBeforePlayback = widget.library.isWatched(channel.url);
       _watchedThresholdReached = false;
+      _upcomingClearedForPlayback = false;
       _endReorder();
     });
     _setImmersive(true);
@@ -2051,6 +2301,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _playerError = false;
       _watchedThresholdReached = false;
       _watchedBeforePlayback = false;
+      _upcomingClearedForPlayback = false;
       // The view behind the player is rebuilt from scratch, so it has to be
       // told which row the viewer came out of.
       _markBrowserRestore();
@@ -2896,7 +3147,12 @@ class _HomeScreenState extends State<HomeScreen> {
     // Where the highlight lands when the home screen takes the focus: the
     // first row that has anything to open.
     final firstFilled = rows.indexWhere((row) => row.items.isNotEmpty);
-    final lastFilled = rows.lastIndexWhere((row) => row.items.isNotEmpty);
+    bool focusable(_HomeRow row) =>
+        row.items.isNotEmpty ||
+        row.onSearch != null ||
+        row.onRetry != null ||
+        (row.favorites && row.message == null);
+    final lastFocusable = rows.lastIndexWhere(focusable);
     // The row Up or Down from [from] should land on, or null where the plain
     // directional move should stand: a row that is still loading is stepped
     // over as if it were not there, but one offering a Try again or the
@@ -2905,10 +3161,7 @@ class _HomeScreenState extends State<HomeScreen> {
     String? neighbour(int from, int step) {
       for (var i = from + step; i >= 0 && i < rows.length; i += step) {
         final row = rows[i];
-        if (row.items.isNotEmpty) return row.title;
-        if (row.onRetry != null || (row.favorites && row.message == null)) {
-          return null;
-        }
+        if (focusable(row)) return row.title;
       }
       return null;
     }
@@ -2934,7 +3187,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   !_browserOpen &&
                   _restoreHomeUrl == null,
               nothingToOpen: firstFilled < 0 && !_browserOpen,
-              stopDown: index == lastFilled,
+              stopDown: index == lastFocusable,
               upRow: neighbour(index, -1),
               downRow: neighbour(index, 1),
             ),
@@ -2964,6 +3217,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final browseAll = !_browserOpen && library.channels.isNotEmpty;
     return Focus(
       focusNode: _headerRegion,
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent ||
+            event.logicalKey != LogicalKeyboardKey.arrowDown) {
+          return KeyEventResult.ignored;
+        }
+        final first = _homeRowSpecs()
+            .where((row) => row.items.isNotEmpty)
+            .firstOrNull;
+        if (first == null) return KeyEventResult.ignored;
+        _focusRowStart(first.title);
+        return KeyEventResult.handled;
+      },
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
         child: Row(
@@ -3189,7 +3454,45 @@ class _HomeScreenState extends State<HomeScreen> {
   }) => Focus(
     focusNode: _rowRegion(row.title),
     child: MediaRow(
+      key: _rowKey(row.title),
       title: row.title,
+      titleTrailing: row.onSearch == null
+          ? null
+          : Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) {
+                if (event is! KeyDownEvent) return KeyEventResult.ignored;
+                if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                    upRow != null) {
+                  _focusRowStart(upRow);
+                  return KeyEventResult.handled;
+                }
+                if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                    row.items.isNotEmpty) {
+                  _jumpTo(_rowScrolls[row.title], 0);
+                  _afterFrame(() {
+                    if (mounted &&
+                        (_firstUpcomingFocus.context?.mounted ?? false)) {
+                      _firstUpcomingFocus.requestFocus();
+                    }
+                  });
+                  return KeyEventResult.handled;
+                }
+                if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                    stopDown) {
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: IconButton(
+                key: const Key('upcoming-search'),
+                focusNode: _upcomingSearchFocus,
+                tooltip: 'Search TMDB to add a title',
+                onPressed: row.onSearch,
+                icon: const Icon(Icons.search_rounded),
+              ),
+            ),
       controller: _rowScroll(row.title),
       bounce: _rowBounce(row.title),
       loading: row.loading,
@@ -3295,6 +3598,39 @@ class _HomeScreenState extends State<HomeScreen> {
     required String? downRow,
   }) {
     final library = widget.library;
+    if (row.upcoming.isNotEmpty) {
+      final item = row.upcoming[index];
+      final match = _upcomingMatch(item);
+      final channel = _upcomingChannel(item, match: match);
+      return MediaCard(
+        key: ValueKey(item.key),
+        keyPrefix: 'upcoming',
+        channel: channel,
+        details: _tmdbDetails,
+        scale: scale,
+        fontScale: library.cardFontSize.scale,
+        greyedOut: match == null,
+        subtitle: item.releaseDate == null
+            ? (item.kind == MediaKind.movie ? 'Film' : kindLabelTv)
+            : formatReleaseDate(item.releaseDate!.toIso8601String()),
+        autofocus: autofocus && index == 0,
+        focusNode: index == 0
+            ? _firstUpcomingFocus
+            : _returnHomeFocus(channel, rowIndex),
+        onLeftEdge: index == 0 ? _revealBrowser : null,
+        onRightEdge: index == row.items.length - 1
+            ? _rowBounce(row.title).bounce
+            : null,
+        onArrowUp: _upcomingSearchFocus.requestFocus,
+        onArrowDown: stopDown
+            ? () {}
+            : (downRow == null ? null : () => _focusRowStart(downRow)),
+        onPlay: match == null
+            ? () => _showUpcoming(item)
+            : () => _openFromHome(match, row: rowIndex, rowKey: row.title),
+        onMenu: () => _removeUpcoming(item),
+      );
+    }
     final channel = _scoredIn(row.items[index], row.scope);
     // An episode stands for itself in a row, but the star and the details
     // belong to the series it came out of, as they do everywhere else.
@@ -3419,7 +3755,109 @@ class _HomeScreenState extends State<HomeScreen> {
           kind: MediaKind.movie,
           documentaries: true,
         ), 'RECOMMENDED DOCUMENTARIES'),
+      // Upcoming is a permanent home section rather than an IPTV catalogue
+      // category. The Live filter must not make the only way to add a future
+      // film or show disappear; Movies and TV still narrow saved entries.
+      _upcomingRow(movies: movies, series: series),
     ].nonNulls.toList();
+  }
+
+  _HomeRow _upcomingRow({required bool movies, required bool series}) {
+    final all = !movies && !series;
+    final saved = [
+      for (final item in widget.library.upcoming)
+        if (all ||
+            (movies && item.kind == MediaKind.movie) ||
+            (series && item.kind == MediaKind.series))
+          item,
+    ];
+    return _HomeRow(
+      title: 'UPCOMING',
+      upcoming: saved,
+      items: [for (final item in saved) _upcomingChannel(item)],
+      message: saved.isEmpty
+          ? 'Search TMDB for a film or TV show you want to watch.'
+          : null,
+      onSearch: _showUpcomingSearch,
+    );
+  }
+
+  Channel? _upcomingMatch(UpcomingItem item) {
+    final wanted = item.titles.map(normalizeMediaTitle).toSet();
+    // Availability is a fact about the complete IPTV database, independent
+    // of presentation settings such as hiding fully watched series.
+    final catalogue = widget.library.channels
+        .where((channel) => channel.kind == item.kind)
+        .toList();
+    final wantedYear = item.releaseDate?.year;
+
+    bool correctYear(Channel channel) =>
+        wantedYear == null || _catalogueYear(channel) == wantedYear;
+    final datedCatalogue = catalogue.where(correctYear).toList();
+
+    // The year suffix has already been stripped by normalizeMediaTitle, so
+    // matching `The Paper` to `The Paper (2025)` now requires both the clean
+    // title and the independently supplied catalogue year to agree.
+    final titleMatches = datedCatalogue
+        .where((channel) => wanted.contains(normalizeMediaTitle(channel.name)))
+        .toList();
+    if (titleMatches.isEmpty) return null;
+    // A correct provider ID only settles duplicate copies of that same title
+    // and year; it can never override either part of the match.
+    return titleMatches.firstWhere(
+      (channel) =>
+          int.tryParse(channel.metadata['tmdbId'] ?? '') == item.tmdbId,
+      orElse: () => titleMatches.first,
+    );
+  }
+
+  /// The release year the provider attached to a catalogue title. Xtream's
+  /// year metadata is the match source; the displayed suffix is only a
+  /// fallback for catalogues that did not supply that field.
+  static int? _catalogueYear(Channel channel) {
+    for (final value in [
+      channel.metadata['year'],
+      channel.metadata['released'],
+    ]) {
+      final match = RegExp(r'(?:19|20)\d{2}').firstMatch(value ?? '');
+      if (match != null) return int.parse(match[0]!);
+    }
+    return mediaTitleYear(channel.name);
+  }
+
+  /// Once playback has progressed far enough to enter In Progress, the same
+  /// title no longer belongs in Upcoming. Episodes remove their parent series
+  /// because [_open] resolves that before playback begins.
+  void _removeStartedUpcoming(Channel title) {
+    final item = widget.library.upcoming
+        .where((item) => _upcomingMatch(item)?.url == title.url)
+        .firstOrNull;
+    if (item == null) return;
+    unawaited(_persist(widget.library.removeUpcoming(item)));
+  }
+
+  Channel _upcomingChannel(UpcomingItem item, {Channel? match}) {
+    match ??= _upcomingMatch(item);
+    final release = item.releaseDate?.toIso8601String();
+    final rating = item.rating == null ? null : formatRating(item.rating!);
+    return Channel(
+      name: item.title,
+      url: match?.url ?? 'tmdb://${item.kind.name}/${item.tmdbId}',
+      group: 'Upcoming',
+      logo: tmdbImageUrl(item.posterPath, size: 'w500'),
+      kind: match?.kind ?? item.kind,
+      seriesId: match?.seriesId,
+      streamId: match?.streamId,
+      metadata: {
+        ...?match?.metadata,
+        'tmdbId': '${item.tmdbId}',
+        'plot': ?item.overview,
+        'released': ?release,
+        'rating': ?rating,
+        if (item.posterPath != null)
+          'cover': tmdbImageUrl(item.posterPath, size: 'w500')!,
+      },
+    );
   }
 
   /// Films left part-way through and series part-way through, in one row:
@@ -4726,10 +5164,17 @@ class _HomeScreenState extends State<HomeScreen> {
             // playback with a message.
             void report(Duration position, Duration duration) {
               _resumeAt = position;
-              if (duration > Duration.zero &&
-                  position.inMilliseconds / duration.inMilliseconds >=
-                      watchedFraction) {
-                _watchedThresholdReached = true;
+              if (duration > Duration.zero) {
+                final fraction =
+                    position.inMilliseconds / duration.inMilliseconds;
+                if (fraction >= watchedFraction) {
+                  _watchedThresholdReached = true;
+                }
+                if (!_upcomingClearedForPlayback &&
+                    fraction > startedFraction) {
+                  _upcomingClearedForPlayback = true;
+                  _removeStartedUpcoming(_selectedSeries ?? channel);
+                }
               }
               unawaited(
                 widget.library

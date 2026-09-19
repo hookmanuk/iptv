@@ -1,5 +1,5 @@
 {
-    "version": "1.0.6",
-    "build": 70,
-    "notes": "Subtitle controls work with remote focus, persist after closing, and can place captions in letterbox bars."
+    "version": "1.1.6",
+    "build": 78,
+    "notes": "Upcoming row added."
 }

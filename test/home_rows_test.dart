@@ -455,27 +455,50 @@ void main() {
     expect(tester.getTopLeft(heading).dy, greaterThanOrEqualTo(0));
   });
 
-  testWidgets('Down on the final home row stays on that row', (tester) async {
+  testWidgets('Down reaches the empty Upcoming row and stops there', (
+    tester,
+  ) async {
     matchOnThisIsolate();
     final store = await libraryWith();
     await store.markWatched(seedFilm.url);
     await store.markWatched(seedDocumentary.url);
-    await tester.binding.setSurfaceSize(const Size(1200, 2400));
+    await tester.binding.setSurfaceSize(const Size(1200, 700));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(appWith(store));
     await tester.pumpAndSettle();
 
-    // Follow the same traversal route as a remote. Programmatically focusing
-    // MediaCard's outer wrapper would bypass InkWell's own key event path.
-    for (var i = 0; i < find.byType(MediaRow).evaluate().length + 2; i++) {
+    String? focusedRow() => FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<MediaRow>()
+        ?.title;
+    for (
+      var i = 0;
+      i < 20 && focusedRow() != 'RECOMMENDED DOCUMENTARIES';
+      i++
+    ) {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
     }
+    expect(focusedRow(), 'RECOMMENDED DOCUMENTARIES');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+
     final focused = FocusManager.instance.primaryFocus;
     expect(
       focused?.context?.findAncestorWidgetOfExactType<MediaRow>()?.title,
-      'RECOMMENDED DOCUMENTARIES',
+      'UPCOMING',
     );
+    expect(
+      focused?.context?.findAncestorWidgetOfExactType<IconButton>()?.key,
+      const Key('upcoming-search'),
+    );
+    final upcoming = find.text('UPCOMING', skipOffstage: false);
+    final search = find.byKey(const Key('upcoming-search'));
+    final titleBounds = tester.getRect(upcoming);
+    final searchBounds = tester.getRect(search);
+    expect(searchBounds.left - titleBounds.right, inInclusiveRange(0, 12));
+    expect(tester.getTopLeft(upcoming).dy, greaterThanOrEqualTo(0));
+    expect(tester.getBottomLeft(upcoming).dy, lessThanOrEqualTo(700));
 
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pumpAndSettle();

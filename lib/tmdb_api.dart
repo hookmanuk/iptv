@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'channel.dart';
+import 'upcoming.dart';
 
 const tmdbReadAccessToken = String.fromEnvironment('TMDB_READ_ACCESS_TOKEN');
 const tmdbApiKey = String.fromEnvironment('TMDB_API_KEY');
@@ -264,6 +265,66 @@ class TmdbApi {
   /// publishes no hard rate limit, and each answer is cached for a day, so
   /// what this costs is one slower load rather than a repeated expense.
   static const recommendationSourceLimit = 50;
+
+  /// Searches films and television together for titles the viewer wants to
+  /// keep an eye on. People and other TMDB result types are left out.
+  Future<List<UpcomingItem>> searchUpcoming(String query) async {
+    _requireCredentials();
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    final uri = Uri.https('api.themoviedb.org', '/3/search/multi', {
+      'query': trimmed,
+      'language': 'en-US',
+      'include_adult': 'false',
+      'page': '1',
+      if (readAccessToken.isEmpty) 'api_key': apiKey,
+    });
+    final decoded = await _json(
+      uri,
+      'Unable to search TMDB. Check your connection and try again.',
+    );
+    final results = decoded is Map ? decoded['results'] : null;
+    if (results is! List) {
+      throw const TmdbException(
+        'Unable to search TMDB. Check your connection and try again.',
+      );
+    }
+    return [for (final value in results) ?_upcomingItem(value)];
+  }
+
+  UpcomingItem? _upcomingItem(Object? value) {
+    if (value is! Map) return null;
+    final mediaType = value['media_type'];
+    final kind = switch (mediaType) {
+      'movie' => MediaKind.movie,
+      'tv' => MediaKind.series,
+      _ => null,
+    };
+    if (kind == null) return null;
+    final movie = kind == MediaKind.movie;
+    final id = (value['id'] as num?)?.toInt();
+    final title = value[movie ? 'title' : 'name']?.toString().trim();
+    if (id == null || title == null || title.isEmpty) return null;
+    final original = value[movie ? 'original_title' : 'original_name']
+        ?.toString()
+        .trim();
+    final dated = value[movie ? 'release_date' : 'first_air_date']?.toString();
+    final score = (value['vote_average'] as num?)?.toDouble();
+    final overview = value['overview']?.toString().trim();
+    final poster = value['poster_path']?.toString().trim();
+    return UpcomingItem(
+      tmdbId: id,
+      title: title,
+      originalTitle: original == null || original.isEmpty ? null : original,
+      kind: kind,
+      releaseDate: dated == null || dated.isEmpty
+          ? null
+          : DateTime.tryParse(dated),
+      overview: overview == null || overview.isEmpty ? null : overview,
+      posterPath: poster == null || poster.isEmpty ? null : poster,
+      rating: score != null && score > 0 && score <= 10 ? score : null,
+    );
+  }
 
   /// Gets this week's ranked movies or TV shows, newest first. Live channels
   /// have no TMDB equivalent and are deliberately rejected.
@@ -817,6 +878,12 @@ String mediaSearchTitle(String value) =>
 // films used to mean a quarter of a million throwaway patterns — enough to
 // exhaust a television box before it had matched anything.
 final _bracketedYear = RegExp(r'[\[(]((?:19|20)\d{2})[\])]\s*$');
-final _trailingYear = RegExp(r'\s*[\[(](?:19|20)\d{2}[\])]\s*$');
+// Providers sometimes append their year to a title that already carries the
+// same suffix, producing names such as `The Paper (2025) (2025)`. Treat the
+// whole repeated suffix as catalogue decoration rather than leaving one copy
+// behind in the normalized title.
+final _trailingYear = RegExp(
+  r'(?:\s*(?:\((?:19|20)\d{2}\)|\[(?:19|20)\d{2}\]))+\s*$',
+);
 final _notAlphanumeric = RegExp(r'[^a-z0-9]+');
 final _runsOfSpace = RegExp(r'\s+');
