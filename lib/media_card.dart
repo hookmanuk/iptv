@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'channel.dart';
 import 'favorite_tile.dart';
+import 'media_info_dialog.dart';
 import 'tmdb_details.dart';
 import 'tmdb_people.dart';
 
@@ -38,6 +39,13 @@ class MediaCard extends StatefulWidget {
     this.keyPrefix = 'card',
     this.details,
     this.greyedOut = false,
+    this.expanded = false,
+    this.expandedContent,
+    this.preload = false,
+    this.onPreload,
+    this.rasterWarmup,
+    this.onKeyboardNavigation,
+    this.onFocused,
   });
 
   final Channel channel;
@@ -90,6 +98,30 @@ class MediaCard extends StatefulWidget {
   /// A saved TMDB title which is not in the IPTV catalogue yet keeps its
   /// artwork visible, but drained of colour until a catalogue match appears.
   final bool greyedOut;
+
+  /// Whether this is the row's leading, active title. On-demand home rows
+  /// make that card wider and replace its compact caption with the same rich
+  /// information the title's details view carries.
+  final bool expanded;
+  final Widget? expandedContent;
+
+  /// Fetches metadata for the next card without building an invisible image
+  /// tree while the carousel is animating.
+  final bool preload;
+  final ValueChanged<BuildContext>? onPreload;
+
+  /// A nearly transparent image-only layer for a prefetched wide backdrop.
+  /// It lets the GPU upload and raster the image while the row is idle, with
+  /// far less layout work than an offstage copy of the complete card.
+  final Widget? rasterWarmup;
+
+  /// Lets desktop rows opt into their remote-style treatment only after a
+  /// directional-key action, not after a mouse click or hover.
+  final VoidCallback? onKeyboardNavigation;
+
+  /// Tells the row that this card became active. The row uses the index to
+  /// resize it and align its left edge with the start of the carousel.
+  final VoidCallback? onFocused;
 
   /// Moves this card's channel [delta] places through the favourites, which
   /// Shift with an arrow key does without turning reorder mode on. Null for
@@ -191,6 +223,7 @@ class _MediaCardState extends State<MediaCard> {
   bool _focused = false;
   bool _hovering = false;
   String? _certificate;
+  bool _expandedArtworkReady = false;
 
   @override
   void initState() {
@@ -199,22 +232,24 @@ class _MediaCardState extends State<MediaCard> {
       widget.channel,
       request: true,
     );
+    if (widget.preload) _preload();
     widget.details?.addListener(_onDetails);
   }
 
   @override
   void didUpdateWidget(MediaCard old) {
     super.didUpdateWidget(old);
-    if (old.details == widget.details &&
-        old.channel.url == widget.channel.url) {
-      return;
+    if (!old.expanded && widget.expanded) _expandedArtworkReady = false;
+    if (old.details != widget.details ||
+        old.channel.url != widget.channel.url) {
+      old.details?.removeListener(_onDetails);
+      widget.details?.addListener(_onDetails);
+      _certificate = widget.details?.certificateFor(
+        widget.channel,
+        request: true,
+      );
     }
-    old.details?.removeListener(_onDetails);
-    widget.details?.addListener(_onDetails);
-    _certificate = widget.details?.certificateFor(
-      widget.channel,
-      request: true,
-    );
+    if (!old.preload && widget.preload) _preload();
   }
 
   @override
@@ -231,16 +266,30 @@ class _MediaCardState extends State<MediaCard> {
     setState(() => _certificate = certificate);
   }
 
+  void _preload() {
+    // Let the current card finish its width transition before decoding the
+    // next wide backdrop on a constrained TV device.
+    Future<void>.delayed(const Duration(milliseconds: 260), () {
+      if (mounted && widget.preload) widget.onPreload?.call(context);
+    });
+  }
+
   void _onFocusChange(bool focused) {
     if (_focused == focused) return;
     setState(() => _focused = focused);
     if (!focused) return;
+    widget.onFocused?.call();
     // Both the row and the page scroll, and showOnScreen walks every viewport
     // above the card, moving each only as far as it has to. A card as tall as
     // this one is centred instead would push the heading off the top of the
     // screen the moment it took the focus.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_focused) return;
+      // A leading carousel card is positioned by MediaRow's exact horizontal
+      // scroll target. showOnScreen also scrolls horizontally, but derives its
+      // amount from the desktop window bounds, so the two animations disagree
+      // by a different amount at each window size.
+      if (widget.expanded) return;
       final renderObject = context.findRenderObject();
       final bounds = renderObject?.paintBounds;
       renderObject?.showOnScreen(
@@ -261,6 +310,12 @@ class _MediaCardState extends State<MediaCard> {
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight ||
+        key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      widget.onKeyboardNavigation?.call();
+    }
     if (widget.onMenu != null &&
         (key == LogicalKeyboardKey.contextMenu ||
             key == LogicalKeyboardKey.gameButtonY)) {
@@ -335,7 +390,61 @@ class _MediaCardState extends State<MediaCard> {
               onTap: widget.onPlay,
               onLongPress: widget.onMenu,
               onSecondaryTap: widget.onMenu,
-              child: _content(colors),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // The parent row already animates this card's width. Cross-
+                  // fading a compact poster and wide backdrop here as well
+                  // means compositing two full image trees for every move.
+                  if (widget.expanded && widget.expandedContent != null) ...[
+                    // Keep the already-painted compact card visible until
+                    // the first expanded artwork frame arrives. This avoids a
+                    // grey placeholder when a backdrop is cold.
+                    Align(
+                      alignment: Alignment.center,
+                      child: SizedBox(
+                        // The parent is widening, but this underlay is the
+                        // original poster card. Keep its native width so a
+                        // portrait is never zoomed while it waits to fade.
+                        width: MediaCard.width * widget.scale,
+                        child: KeyedSubtree(
+                          key: const ValueKey('compact-underlay'),
+                          child: _content(colors),
+                        ),
+                      ),
+                    ),
+                    NotificationListener<HomePreviewArtworkReady>(
+                      onNotification: (_) {
+                        if (!_expandedArtworkReady) {
+                          setState(() => _expandedArtworkReady = true);
+                        }
+                        return true;
+                      },
+                      child: AnimatedOpacity(
+                        opacity: _expandedArtworkReady ? 1 : 0,
+                        duration: const Duration(milliseconds: 100),
+                        child: KeyedSubtree(
+                          key: const ValueKey('expanded'),
+                          child: widget.expandedContent!,
+                        ),
+                      ),
+                    ),
+                  ] else
+                    KeyedSubtree(
+                      key: const ValueKey('compact'),
+                      child: _content(colors),
+                    ),
+                  if (!widget.expanded && widget.rasterWarmup != null)
+                    IgnorePointer(
+                      child: Opacity(
+                        // An alpha of one still causes a GPU paint, while
+                        // remaining invisible to a viewer.
+                        opacity: 1 / 255,
+                        child: widget.rasterWarmup!,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -349,7 +458,6 @@ class _MediaCardState extends State<MediaCard> {
     final live = channel.kind == MediaKind.live;
     final inset = MediaCard.posterInset * widget.scale;
     return Column(
-      key: ValueKey('${widget.keyPrefix}-${channel.url}'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // The artwork, inset from the card's edges: a portrait poster fills
@@ -569,6 +677,18 @@ class RowBounce extends ChangeNotifier {
   void bounce() => notifyListeners();
 }
 
+/// Builds one card in a home row. For on-demand rows [active] marks the card
+/// occupying the expanded leading position and [onFocused] promotes another
+/// card into that position when the remote reaches it.
+typedef MediaRowItemBuilder =
+    Widget Function(
+      BuildContext context,
+      int index,
+      bool active,
+      bool preload,
+      VoidCallback onFocused,
+    );
+
 /// One horizontally scrolling row of the home screen: a heading and the cards
 /// under it, or a line of text where the row has nothing to show yet.
 ///
@@ -589,11 +709,14 @@ class MediaRow extends StatefulWidget {
     this.height = MediaCard.height,
     this.controller,
     this.bounce,
+    this.leadingActive = false,
+    this.itemExtent = MediaCard.width,
+    this.activeExtent = MediaCard.width,
   });
 
   final String title;
   final int itemCount;
-  final NullableIndexedWidgetBuilder itemBuilder;
+  final MediaRowItemBuilder itemBuilder;
 
   /// A control shown immediately after this row's title.
   final Widget? titleTrailing;
@@ -621,6 +744,12 @@ class MediaRow extends StatefulWidget {
   /// Rung when the highlight has run out of row. Answered with the same give
   /// and rebound a touchscreen shows at the end of a list.
   final RowBounce? bounce;
+
+  /// On-demand rows keep the focused card expanded at the leading edge, like
+  /// a TV carousel. Live rows leave this false and retain ordinary scrolling.
+  final bool leadingActive;
+  final double itemExtent;
+  final double activeExtent;
 
   @override
   State<MediaRow> createState() => _MediaRowState();
@@ -657,6 +786,8 @@ class _MediaRowState extends State<MediaRow>
   /// made when something first reached for it, which for a row that was never
   /// bounced is its own dispose, by which time there is no ticker to be had.
   late final AnimationController _bounceController;
+  int _activeIndex = 0;
+  bool _rowFocused = false;
 
   @override
   void initState() {
@@ -675,6 +806,9 @@ class _MediaRowState extends State<MediaRow>
       oldWidget.bounce?.removeListener(_bounce);
       widget.bounce?.addListener(_bounce);
     }
+    if (_activeIndex >= widget.itemCount) {
+      _activeIndex = widget.itemCount == 0 ? 0 : widget.itemCount - 1;
+    }
   }
 
   @override
@@ -686,96 +820,156 @@ class _MediaRowState extends State<MediaRow>
 
   void _bounce() => _bounceController.forward(from: 0);
 
+  void _onRowFocus(bool focused) {
+    if (_rowFocused == focused) return;
+    setState(() {
+      _rowFocused = focused;
+      // Vertical navigation enters a row at its leading card. Resetting the
+      // active carousel index here makes that card the expanded one as well,
+      // rather than restoring a previously active card farther along it.
+      if (focused && widget.leadingActive) _activeIndex = 0;
+    });
+  }
+
+  void _activate(int index) {
+    if (!widget.leadingActive || index == _activeIndex) return;
+    setState(() => _activeIndex = index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // MediaCard also reveals the row heading after this frame. Align on the
+      // following one so that its generic showOnScreen request cannot replace
+      // the carousel's stronger promise that the active card starts the row.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final controller = widget.controller;
+        if (controller == null || !controller.hasClients) return;
+        controller.animateTo(
+          (index * widget.itemExtent).clamp(
+            controller.position.minScrollExtent,
+            controller.position.maxScrollExtent,
+          ),
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      });
+    });
+  }
+
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-        child: Row(
-          children: [
-            Expanded(
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      widget.title,
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        letterSpacing: 2,
-                        color: Colors.white54,
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onFocusChange: _onRowFocus,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        widget.title,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          letterSpacing: 2,
+                          color: Colors.white54,
+                        ),
                       ),
                     ),
-                  ),
-                  if (widget.titleTrailing != null) ...[
-                    const SizedBox(width: 6),
-                    widget.titleTrailing!,
+                    if (widget.titleTrailing != null) ...[
+                      const SizedBox(width: 6),
+                      widget.titleTrailing!,
+                    ],
                   ],
-                ],
-              ),
-            ),
-            ?widget.trailing,
-          ],
-        ),
-      ),
-      if (widget.loading)
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
-          child: SizedBox(
-            width: 22,
-            height: 22,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-        )
-      else if (widget.child != null)
-        widget.child!
-      else if (widget.message != null)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 24, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                widget.message!,
-                style: const TextStyle(color: Colors.white54, height: 1.5),
-              ),
-              if (widget.onRetry != null)
-                TextButton.icon(
-                  onPressed: widget.onRetry,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Try again'),
                 ),
+              ),
+              ?widget.trailing,
             ],
           ),
-        )
-      else
-        SizedBox(
-          height: widget.height,
-          // The row itself is what gives at its end, cards and all, so the
-          // whole of it is moved rather than the list scrolled: a list that
-          // is already at its end has nowhere to scroll to.
-          child: AnimatedBuilder(
-            animation: _bounceController,
-            builder: (context, child) => Transform.translate(
-              offset: Offset(
-                -_bounceDistance * _bounceCurve.evaluate(_bounceController),
-                0,
-              ),
-              child: child,
+        ),
+        if (widget.loading)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2),
             ),
-            child: ListView.builder(
-              controller: widget.controller,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              // A remote moves the focus along the row, which only reaches
-              // cards that have been built. A few cards beyond the viewport
-              // keep the next destination ready without loading whole rows
-              // of off-screen artwork and metadata.
-              cacheExtent: 400,
-              itemCount: widget.itemCount,
-              itemBuilder: widget.itemBuilder,
+          )
+        else if (widget.child != null)
+          widget.child!
+        else if (widget.message != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 24, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.message!,
+                  style: const TextStyle(color: Colors.white54, height: 1.5),
+                ),
+                if (widget.onRetry != null)
+                  TextButton.icon(
+                    onPressed: widget.onRetry,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Try again'),
+                  ),
+              ],
+            ),
+          )
+        else
+          SizedBox(
+            height: widget.height,
+            // The row itself is what gives at its end, cards and all, so the
+            // whole of it is moved rather than the list scrolled: a list that
+            // is already at its end has nowhere to scroll to.
+            child: AnimatedBuilder(
+              animation: _bounceController,
+              builder: (context, child) => Transform.translate(
+                offset: Offset(
+                  -_bounceDistance * _bounceCurve.evaluate(_bounceController),
+                  0,
+                ),
+                child: child,
+              ),
+              child: LayoutBuilder(
+                builder: (context, constraints) => ListView.builder(
+                  controller: widget.controller,
+                  scrollDirection: Axis.horizontal,
+                  padding: EdgeInsets.only(
+                    left: 12,
+                    right: widget.leadingActive && _rowFocused
+                        ? (constraints.maxWidth - widget.activeExtent - 12)
+                              .clamp(12.0, double.infinity)
+                        : 12,
+                  ),
+                  // A remote moves the focus along the row, which only reaches
+                  // One compact card beyond the viewport is enough for remote
+                  // navigation. Keeping more alive makes a Fire Stick decode
+                  // artwork it cannot show yet.
+                  cacheExtent: 180,
+                  itemCount: widget.itemCount,
+                  itemBuilder: (context, index) => widget.itemBuilder(
+                    context,
+                    index,
+                    widget.leadingActive &&
+                        _rowFocused &&
+                        index == _activeIndex,
+                    widget.leadingActive &&
+                        ((!_rowFocused && index < 3) ||
+                            (_rowFocused &&
+                                index > _activeIndex &&
+                                index <= _activeIndex + 3)),
+                    () => _activate(index),
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
-    ],
+      ],
+    ),
   );
 }

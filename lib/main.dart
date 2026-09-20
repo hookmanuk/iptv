@@ -929,6 +929,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// whichever card the plain directional move finds under the old one.
   final _rowRegions = <String, FocusNode>{};
   final _rowKeys = <String, GlobalKey>{};
+  final _rowFirstCards = <String, FocusNode>{};
 
   GlobalKey _rowKey(String key) =>
       _rowKeys.putIfAbsent(key, () => GlobalKey(debugLabel: 'home row $key'));
@@ -940,10 +941,18 @@ class _HomeScreenState extends State<HomeScreen> {
           ..canRequestFocus = false,
   );
 
+  FocusNode _rowFirstCard(String key) => _rowFirstCards.putIfAbsent(
+    key,
+    () => FocusNode(debugLabel: 'first home card $key'),
+  );
+
   /// Puts the highlight on the head of [key]'s row. The row is a lazy list,
   /// so it is wound back first: that is what builds the card about to be
   /// focused, where the row had been run along and left further down it.
   void _focusRowStart(String key) {
+    // Entering from the browser/header has no MediaCard key handler to see
+    // the Down arrow, so it must opt desktop into carousel mode here.
+    if (_desktopPlatform) _enableDesktopCarousel();
     _jumpTo(_rowScrolls[key], 0);
     // The card builds during the horizontal scroll, so revealing and focus
     // both wait for the next frame. Reveal the whole row first: an empty row
@@ -962,7 +971,12 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(
         reveal.then((_) {
           if (!mounted) return;
-          _firstFocusable(_rowRegion(key))?.requestFocus();
+          final first = _rowFirstCards[key];
+          if (first != null && first.context?.mounted == true) {
+            first.requestFocus();
+          } else {
+            _firstFocusable(_rowRegion(key))?.requestFocus();
+          }
         }),
       );
     });
@@ -984,6 +998,20 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Touch has no hover to show a row's details with, so a row there takes a
   /// tap to show them and a second one to open it.
   bool _handheld = false;
+  bool _formFactorKnown = false;
+
+  /// Desktop keeps mouse interaction compact. The first arrow-key action
+  /// opts into the TV-style carousel for the rest of that keyboard session.
+  bool _desktopArrowCarousel = false;
+
+  bool get _desktopPlatform =>
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
+  void _enableDesktopCarousel() {
+    if (_desktopArrowCarousel) return;
+    setState(() => _desktopArrowCarousel = true);
+  }
+
   Timer? _previewTimer;
   static const _previewDelay = Duration(milliseconds: 300);
 
@@ -1091,6 +1119,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// it is shown in.
   late final TmdbDetails _tmdbDetails;
 
+  /// The leading card and its offstage successor share this request. It keeps
+  /// a description from arriving halfway through the successor's expansion.
+  final Map<String, Future<MediaInfo>> _homePreviewInfo = {};
+
   /// The full channel browser is a drawer over the favourites home.
   bool _browserOpen = false;
 
@@ -1163,6 +1195,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _homeScroll.dispose();
     for (final region in _rowRegions.values) {
       region.dispose();
+    }
+    for (final card in _rowFirstCards.values) {
+      card.dispose();
     }
     for (final controller in _rowScrolls.values) {
       controller.dispose();
@@ -1487,7 +1522,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadHandheld() async {
     final handheld = await SystemChannel.isHandheld();
-    if (mounted && handheld != _handheld) setState(() => _handheld = handheld);
+    if (!mounted) return;
+    setState(() {
+      _handheld = handheld;
+      _formFactorKnown = true;
+    });
   }
 
   /// Opening a row from the list. A remote highlights a row before it opens
@@ -3451,93 +3490,116 @@ class _HomeScreenState extends State<HomeScreen> {
     required bool stopDown,
     required String? upRow,
     required String? downRow,
-  }) => Focus(
-    focusNode: _rowRegion(row.title),
-    child: MediaRow(
-      key: _rowKey(row.title),
-      title: row.title,
-      titleTrailing: row.onSearch == null
-          ? null
-          : Focus(
-              canRequestFocus: false,
-              skipTraversal: true,
-              onKeyEvent: (_, event) {
-                if (event is! KeyDownEvent) return KeyEventResult.ignored;
-                if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
-                    upRow != null) {
-                  _focusRowStart(upRow);
-                  return KeyEventResult.handled;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
-                    row.items.isNotEmpty) {
-                  _jumpTo(_rowScrolls[row.title], 0);
-                  _afterFrame(() {
-                    if (mounted &&
-                        (_firstUpcomingFocus.context?.mounted ?? false)) {
-                      _firstUpcomingFocus.requestFocus();
-                    }
-                  });
-                  return KeyEventResult.handled;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
-                    stopDown) {
-                  return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              },
-              child: IconButton(
-                key: const Key('upcoming-search'),
-                focusNode: _upcomingSearchFocus,
-                tooltip: 'Search TMDB to add a title',
-                onPressed: row.onSearch,
-                icon: const Icon(Icons.search_rounded),
+  }) {
+    // A phone uses tap-to-open rather than remote-style row focus. There is
+    // no useful point at which to keep an expanded card on screen there.
+    final leadingActive =
+        _formFactorKnown &&
+        !_handheld &&
+        !row.favorites &&
+        !row.live &&
+        (!_desktopPlatform || _desktopArrowCarousel);
+    final activeWidth = card.width * 2.15;
+    return Focus(
+      focusNode: _rowRegion(row.title),
+      child: MediaRow(
+        key: _rowKey(row.title),
+        title: row.title,
+        titleTrailing: row.onSearch == null
+            ? null
+            : Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (_, event) {
+                  if (event is! KeyDownEvent) return KeyEventResult.ignored;
+                  if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                      upRow != null) {
+                    _focusRowStart(upRow);
+                    return KeyEventResult.handled;
+                  }
+                  if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                      row.items.isNotEmpty) {
+                    _jumpTo(_rowScrolls[row.title], 0);
+                    _afterFrame(() {
+                      if (mounted &&
+                          (_firstUpcomingFocus.context?.mounted ?? false)) {
+                        _firstUpcomingFocus.requestFocus();
+                      }
+                    });
+                    return KeyEventResult.handled;
+                  }
+                  if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                      stopDown) {
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: IconButton(
+                  key: const Key('upcoming-search'),
+                  focusNode: _upcomingSearchFocus,
+                  tooltip: 'Search TMDB to add a title',
+                  onPressed: row.onSearch,
+                  icon: const Icon(Icons.search_rounded),
+                ),
               ),
+        controller: _rowScroll(row.title),
+        bounce: _rowBounce(row.title),
+        leadingActive: leadingActive,
+        itemExtent: card.width,
+        activeExtent: activeWidth,
+        loading: row.loading,
+        message: row.message,
+        onRetry: row.onRetry,
+        // A live channel's badge is square, so the favourites row is as short as
+        // that leaves it rather than as tall as a poster.
+        height: row.favorites || row.live
+            ? MediaCard.squareHeightFor(widget.library.cardFontSize.scale) *
+                  card.scale
+            : card.height,
+        itemCount: row.items.length,
+        itemBuilder: (context, index, active, preload, onFocused) =>
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 240),
+              curve: Curves.easeOutCubic,
+              width: active ? activeWidth : card.width,
+              child: row.favorites
+                  ? _favoriteCard(
+                      row.items,
+                      index,
+                      rowIndex: rowIndex,
+                      rowKey: row.title,
+                      scale: card.scale,
+                      autofocus: autofocusFirst,
+                      stopDown: stopDown,
+                      upRow: upRow,
+                      downRow: downRow,
+                    )
+                  : _mediaCard(
+                      row,
+                      index,
+                      rowIndex: rowIndex,
+                      scale: card.scale,
+                      expanded: active,
+                      preload: preload,
+                      onFocused: onFocused,
+                      autofocus: autofocusFirst,
+                      stopDown: stopDown,
+                      upRow: upRow,
+                      downRow: downRow,
+                    ),
             ),
-      controller: _rowScroll(row.title),
-      bounce: _rowBounce(row.title),
-      loading: row.loading,
-      message: row.message,
-      onRetry: row.onRetry,
-      // A live channel's badge is square, so the favourites row is as short as
-      // that leaves it rather than as tall as a poster.
-      height: row.favorites || row.live
-          ? MediaCard.squareHeightFor(widget.library.cardFontSize.scale) *
-                card.scale
-          : card.height,
-      itemCount: row.items.length,
-      itemBuilder: (context, index) => SizedBox(
-        width: card.width,
-        child: row.favorites
-            ? _favoriteCard(
-                row.items,
-                index,
-                rowIndex: rowIndex,
-                rowKey: row.title,
-                scale: card.scale,
-                autofocus: autofocusFirst,
-                stopDown: stopDown,
-                upRow: upRow,
-                downRow: downRow,
+        // Nothing starred at all: the row says what favourites are for, and
+        // offers the catalogue to start from. It only asks for the focus where
+        // no other row has anything to take it.
+        child: row.favorites && row.items.isEmpty && row.message == null
+            ? SizedBox(
+                height: 360,
+                child: _noFavorites(autofocus: nothingToOpen),
               )
-            : _mediaCard(
-                row,
-                index,
-                rowIndex: rowIndex,
-                scale: card.scale,
-                autofocus: autofocusFirst,
-                stopDown: stopDown,
-                upRow: upRow,
-                downRow: downRow,
-              ),
+            : null,
       ),
-      // Nothing starred at all: the row says what favourites are for, and
-      // offers the catalogue to start from. It only asks for the focus where
-      // no other row has anything to take it.
-      child: row.favorites && row.items.isEmpty && row.message == null
-          ? SizedBox(height: 360, child: _noFavorites(autofocus: nothingToOpen))
-          : null,
-    ),
-  );
+    );
+  }
 
   /// A favourite, drawn as one more card so that every row on the home screen
   /// reads the same way.
@@ -3592,6 +3654,9 @@ class _HomeScreenState extends State<HomeScreen> {
     int index, {
     required int rowIndex,
     required double scale,
+    required bool expanded,
+    required bool preload,
+    required VoidCallback onFocused,
     required bool autofocus,
     required bool stopDown,
     required String? upRow,
@@ -3610,6 +3675,24 @@ class _HomeScreenState extends State<HomeScreen> {
         scale: scale,
         fontScale: library.cardFontSize.scale,
         greyedOut: match == null,
+        expanded: expanded,
+        onFocused: onFocused,
+        expandedContent: expanded
+            ? _homeCardPreview(
+                channel,
+                summary: item.releaseDate == null
+                    ? (item.kind == MediaKind.movie ? 'Film' : kindLabelTv)
+                    : formatReleaseDate(item.releaseDate!.toIso8601String()),
+                status: null,
+                progress: 0,
+                watched: false,
+                greyedOut: match == null,
+              )
+            : null,
+        preload: preload,
+        onPreload: (context) => _preloadHomeCard(channel, context),
+        rasterWarmup: preload ? _backdropRasterWarmup(channel) : null,
+        onKeyboardNavigation: _enableDesktopCarousel,
         subtitle: item.releaseDate == null
             ? (item.kind == MediaKind.movie ? 'Film' : kindLabelTv)
             : formatReleaseDate(item.releaseDate!.toIso8601String()),
@@ -3638,26 +3721,48 @@ class _HomeScreenState extends State<HomeScreen> {
         ? library.seriesForEpisode(channel.url)
         : null;
     final scope = row.scope;
+    final watchLabel = switch (library.seriesWatchCount(channel.url)) {
+      (final seen, final total) when seen > 0 => '$seen/$total watched',
+      _ => null,
+    };
     return MediaCard(
       key: ValueKey(channel.url),
       channel: channel,
       details: _tmdbDetails,
       scale: scale,
       fontScale: library.cardFontSize.scale,
+      expanded: expanded,
+      onFocused: onFocused,
+      expandedContent: expanded
+          ? _homeCardPreview(
+              channel,
+              summary:
+                  series?.name ??
+                  _newestEpisodeLabel(row, channel) ??
+                  channel.group,
+              status: watchLabel,
+              progress: library.progressFor(channel.url)?.fraction ?? 0,
+              watched: library.isWatched(channel.url),
+              greyedOut: false,
+            )
+          : null,
+      preload: preload,
+      onPreload: (context) => _preloadHomeCard(channel, context),
+      rasterWarmup: preload ? _backdropRasterWarmup(channel) : null,
+      onKeyboardNavigation: _enableDesktopCarousel,
       // An episode on its own says little: the series it came out of is what
       // tells one "Episode 3" from another. A series keeps its genre here,
       // except in the queue, where what it last aired is what says whether
       // there is anything new to carry on with; how far through it is
       // belongs with the rating in the status row.
       subtitle: series?.name ?? _newestEpisodeLabel(row, channel),
-      watchLabel: switch (library.seriesWatchCount(channel.url)) {
-        (final seen, final total) when seen > 0 => '$seen/$total watched',
-        _ => null,
-      },
+      watchLabel: watchLabel,
       watched: library.isWatched(channel.url),
       progress: library.progressFor(channel.url)?.fraction ?? 0,
       autofocus: autofocus && index == 0,
-      focusNode: _returnHomeFocus(channel, rowIndex),
+      focusNode: index == 0
+          ? (_returnHomeFocus(channel, rowIndex) ?? _rowFirstCard(row.title))
+          : _returnHomeFocus(channel, rowIndex),
       onLeftEdge: index == 0 ? _revealBrowser : null,
       onRightEdge: index == row.items.length - 1
           ? _rowBounce(row.title).bounce
@@ -3675,6 +3780,78 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// A focused title's wide, glanceable home-row treatment. The full details
+  /// view remains behind OK; the row itself keeps the artwork, essential
+  /// facts and a short synopsis only.
+  Widget _homeCardPreview(
+    Channel channel, {
+    required String summary,
+    required String? status,
+    required double progress,
+    required bool watched,
+    required bool greyedOut,
+  }) => HomeMediaPreview(
+    key: ValueKey('home-preview-${channel.url}'),
+    channel: channel,
+    library: widget.library,
+    loader: widget.infoLoader ?? _loadMediaInfo,
+    infoFuture: _previewInfoFor(channel),
+    tmdb: _tmdbDetails,
+    summary: summary,
+    status: status,
+    progress: progress,
+    watched: watched,
+    greyedOut: greyedOut,
+    desktop: _desktopPlatform,
+  );
+
+  Future<MediaInfo>? _previewInfoFor(Channel channel) {
+    final account = widget.library.account;
+    if (account == null ||
+        channel.isEpisode ||
+        channel.kind == MediaKind.live) {
+      return null;
+    }
+    return _homePreviewInfo.putIfAbsent(
+      channel.url,
+      () => (widget.infoLoader ?? _loadMediaInfo)(account, channel),
+    );
+  }
+
+  void _preloadHomeCard(Channel channel, BuildContext context) {
+    final providerInfo = _previewInfoFor(channel);
+    if (providerInfo != null) unawaited(providerInfo);
+    if (!TmdbDetails.supported(channel)) return;
+    unawaited(
+      _tmdbDetails.load(channel).then((details) async {
+        final backdrop = tmdbImageUrl(details.backdropPath, size: 'w500');
+        if (backdrop == null || !context.mounted) return;
+        await precacheImage(
+          artworkImageProvider(backdrop, width: 780, height: 440),
+          context,
+          onError: (_, _) {},
+        );
+      }),
+    );
+  }
+
+  /// Paints only a preloaded backdrop at an imperceptible opacity. Image
+  /// caching decodes bytes, but this one idle paint also warms the GPU texture
+  /// used by the expanded card's first visible frame.
+  Widget _backdropRasterWarmup(Channel channel) => FutureBuilder(
+    future: _tmdbDetails.load(channel),
+    builder: (context, snapshot) {
+      final backdrop = tmdbImageUrl(snapshot.data?.backdropPath, size: 'w500');
+      if (backdrop == null) return const SizedBox.expand();
+      return Image(
+        image: artworkImageProvider(backdrop, width: 780, height: 440),
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const SizedBox.expand(),
+      );
+    },
+  );
+
   /// The In Progress row's heading, which its cards read to know they are in
   /// the queue rather than in a catalogue row.
   static const _inProgressTitle = 'IN PROGRESS';
@@ -3688,9 +3865,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return null;
     }
     final released = widget.library.latestEpisodeRelease(channel.url);
-    return released == null
-        ? null
-        : 'Newest Episode ${formatCardDate(released)}';
+    return released == null ? null : 'New on ${formatCardDate(released)}';
   }
 
   /// The shared node that marks the card a viewer left the rows from, so that

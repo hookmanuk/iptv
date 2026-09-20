@@ -300,7 +300,317 @@ MediaInfo? _localInfo(Channel channel) {
     certificate: data['certificate'],
     duration: data['duration'],
     cover: data['cover'],
+    backdrop: data['backdrop'],
   );
+}
+
+/// The focused, expanded card used by an on-demand home row.
+///
+/// This deliberately is not the full details panel squeezed into a card. Its
+/// artwork fills the available width, and the text is limited to the facts a
+/// viewer can scan while moving along a row. Cast and crew stay in the full
+/// details view opened with OK.
+class HomePreviewArtworkReady extends Notification {
+  const HomePreviewArtworkReady();
+}
+
+class HomeMediaPreview extends StatefulWidget {
+  const HomeMediaPreview({
+    super.key,
+    required this.channel,
+    required this.library,
+    required this.summary,
+    this.status,
+    this.loader,
+    this.infoFuture,
+    this.tmdb,
+    this.progress = 0,
+    this.watched = false,
+    this.greyedOut = false,
+    this.desktop = false,
+  });
+
+  final Channel channel;
+  final Library library;
+  final String summary;
+  final String? status;
+  final InfoLoader? loader;
+  final Future<MediaInfo>? infoFuture;
+  final TmdbDetails? tmdb;
+  final double progress;
+  final bool watched;
+  final bool greyedOut;
+  final bool desktop;
+
+  @override
+  State<HomeMediaPreview> createState() => _HomeMediaPreviewState();
+}
+
+class _HomeMediaPreviewState extends State<HomeMediaPreview> {
+  MediaInfo? _info;
+  String? _tmdbBackdrop;
+  String? _tmdbCertificate;
+  bool _artworkReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _info = _localInfo(widget.channel);
+    // A preceding-card preload may already have resolved and decoded this
+    // backdrop. Read that answer synchronously so the first expanded frame
+    // uses it instead of briefly building the grey fallback first.
+    final knownTmdb = widget.tmdb?.known(widget.channel);
+    _tmdbBackdrop = knownTmdb?.backdropPath;
+    _tmdbCertificate = knownTmdb?.certificate;
+    final future = widget.infoFuture ?? _loadInfo();
+    future?.catchError((Object _) => const MediaInfo()).then((info) {
+      if (!mounted) return;
+      setState(() => _info = info.withFallback(_localInfo(widget.channel)));
+    });
+    final tmdb = widget.tmdb;
+    if (tmdb != null && TmdbDetails.supported(widget.channel)) {
+      tmdb.load(widget.channel).then((details) {
+        if (!mounted ||
+            (details.backdropPath == _tmdbBackdrop &&
+                details.certificate == _tmdbCertificate)) {
+          return;
+        }
+        setState(() {
+          _tmdbBackdrop = details.backdropPath;
+          _tmdbCertificate = details.certificate;
+        });
+      });
+    }
+  }
+
+  Future<MediaInfo>? _loadInfo() {
+    final account = widget.library.account;
+    final loader = widget.loader;
+    if (account == null ||
+        loader == null ||
+        widget.channel.isEpisode ||
+        widget.channel.kind == MediaKind.live) {
+      return null;
+    }
+    return loader(account, widget.channel);
+  }
+
+  void _onArtworkFrame() {
+    if (_artworkReady) return;
+    _artworkReady = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) const HomePreviewArtworkReady().dispatch(context);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final channel = widget.channel;
+    final info = _info;
+    final colors = Theme.of(context).colorScheme;
+    final certificate =
+        info?.certificate ??
+        channel.metadata['certificate'] ??
+        _tmdbCertificate;
+    final rating = info?.rating ?? channel.metadata['rating'];
+    final status = widget.status;
+    final facts = <String>[
+      if (info?.genre != null && info!.genre != widget.summary) info.genre!,
+    ];
+    final subtitle = <String>[
+      widget.summary,
+      ...facts,
+      if (status?.isNotEmpty ?? false) status!,
+    ].join(' • ');
+    final plot =
+        _plotHidden(channel, widget.library, isEpisode: channel.isEpisode)
+        ? null
+        : info?.plot;
+    // `backdrop_path` is a wide promotional still. A portrait is not zoomed
+    // to impersonate one when a provider has no backdrop for this title.
+    final backdrop = _tmdbBackdrop == null
+        ? info?.backdrop
+        : tmdbImageUrl(_tmdbBackdrop, size: 'w500');
+    final artworkUrl = backdrop ?? info?.cover;
+    final artworkChannel = artworkUrl == null
+        ? channel
+        : Channel(
+            name: channel.name,
+            url: channel.url,
+            logo: artworkUrl,
+            kind: channel.kind,
+          );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final typeScale = widget.desktop ? 1.25 : 1.0;
+        final titleSize = 15.0 * typeScale;
+        final factSize = 8.5 * typeScale;
+        final descriptionSize = 10.0 * typeScale;
+        // The preview is deliberately compact enough to retain three lines at
+        // every home-row size, rather than dropping the last line on a short
+        // display.
+        const descriptionLines = 3;
+        final descriptionStyle = TextStyle(
+          fontSize: descriptionSize,
+          height: 1.25,
+          color: Colors.white70,
+        );
+        final descriptionHeight = descriptionSize * 1.25 * descriptionLines;
+        final hasPlot = plot != null && plot.trim().isNotEmpty;
+        return ColoredBox(
+          color: const Color(0xFF161D27),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: ColorFiltered(
+                  colorFilter: widget.greyedOut
+                      ? const ColorFilter.matrix(<double>[
+                          0.2126,
+                          0.7152,
+                          0.0722,
+                          0,
+                          0,
+                          0.2126,
+                          0.7152,
+                          0.0722,
+                          0,
+                          0,
+                          0.2126,
+                          0.7152,
+                          0.0722,
+                          0,
+                          0,
+                          0,
+                          0,
+                          0,
+                          0.62,
+                          0,
+                        ])
+                      : const ColorFilter.mode(
+                          Colors.transparent,
+                          BlendMode.dst,
+                        ),
+                  child: ColoredBox(
+                    color: const Color(0xFF202A36),
+                    child: ChannelLogo(
+                      channel: artworkChannel,
+                      size: 64,
+                      label: channel.episodeLabel,
+                      fit: backdrop == null ? BoxFit.contain : BoxFit.cover,
+                      cacheWidth: backdrop == null ? null : 780,
+                      cacheHeight: backdrop == null ? null : 440,
+                      onArtworkFrame: _onArtworkFrame,
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.progress > 0 && !widget.watched)
+                LinearProgressIndicator(
+                  value: widget.progress,
+                  minHeight: 5,
+                  backgroundColor: Colors.white24,
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  12,
+                  8,
+                  12,
+                  widget.desktop ? 18 : 14,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      height: widget.desktop ? 25 : 20,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              channel.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: titleSize,
+                                height: 1.2,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (certificate != null) ...[
+                            const SizedBox(width: 5),
+                            CertificateBadge(
+                              certificate: certificate,
+                              scale: widget.desktop ? .7 : .55,
+                            ),
+                          ],
+                          if (rating != null && rating.trim().isNotEmpty) ...[
+                            const SizedBox(width: 5),
+                            Text(
+                              '★ ${formatRatingText(rating)}',
+                              style: TextStyle(
+                                fontSize: 9 * typeScale,
+                                color: Colors.white70,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    SizedBox(
+                      height: widget.desktop ? 18 : 14,
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.primary,
+                                fontSize: factSize,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (widget.watched) ...[
+                            const SizedBox(width: 5),
+                            Icon(
+                              Icons.check_circle_rounded,
+                              size: widget.desktop ? 15 : 12,
+                              color: colors.primary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    SizedBox(
+                      key: const Key('home-preview-description'),
+                      height: descriptionHeight,
+                      child: AnimatedOpacity(
+                        duration: const Duration(milliseconds: 120),
+                        opacity: hasPlot ? 1 : 0,
+                        child: Text(
+                          plot ?? '',
+                          maxLines: descriptionLines,
+                          overflow: TextOverflow.ellipsis,
+                          style: descriptionStyle,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }
 
 /// Persistent details shown beside the catalogue while a film, series or

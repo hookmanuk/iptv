@@ -13,6 +13,9 @@ class ChannelLogo extends StatelessWidget {
     this.size = 34,
     this.label,
     this.fit = BoxFit.contain,
+    this.cacheWidth,
+    this.cacheHeight,
+    this.onArtworkFrame,
   });
   final Channel channel;
   final double size;
@@ -21,6 +24,9 @@ class ChannelLogo extends StatelessWidget {
   /// default; a card that wants the picture edge to edge asks for
   /// [BoxFit.cover] and accepts the crop that comes with it.
   final BoxFit fit;
+  final int? cacheWidth;
+  final int? cacheHeight;
+  final VoidCallback? onArtworkFrame;
 
   /// Written under the icon where there is no artwork — an episode's `S01E02`,
   /// which providers seldom illustrate — so the space says something.
@@ -49,11 +55,20 @@ class ChannelLogo extends StatelessWidget {
               ),
             ],
           );
-    if (channel.logo == null) return fallback;
+    if (channel.logo == null) {
+      onArtworkFrame?.call();
+      return fallback;
+    }
     return Artwork(
       channel.logo!,
       fit: fit,
-      errorBuilder: (_, _, _) => fallback,
+      cacheWidth: cacheWidth,
+      cacheHeight: cacheHeight,
+      onFrame: onArtworkFrame,
+      errorBuilder: (_, _, _) {
+        onArtworkFrame?.call();
+        return fallback;
+      },
     );
   }
 }

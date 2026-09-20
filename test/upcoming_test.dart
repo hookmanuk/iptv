@@ -109,7 +109,13 @@ void main() {
     await tester.ensureVisible(find.byKey(const ValueKey('series:240942')));
     await tester.tap(find.byKey(const ValueKey('series:240942')));
     await tester.pumpAndSettle();
-    expect(find.text('A story still to be shown.'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('A story still to be shown.'),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
 

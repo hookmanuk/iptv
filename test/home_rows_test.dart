@@ -312,11 +312,7 @@ void main() {
     );
     expect(
       find.descendant(of: seriesCard, matching: find.text('Comedy')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: seriesCard, matching: find.text('1/2 watched')),
-      findsOneWidget,
+      findsNothing,
     );
   });
 
@@ -356,7 +352,7 @@ void main() {
     expect(
       find.descendant(
         of: seriesCard,
-        matching: find.textContaining('Newest Episode 9th Sept'),
+        matching: find.textContaining('New on 9th Sept'),
       ),
       findsOneWidget,
     );
@@ -780,6 +776,83 @@ void main() {
       expect(Focus.of(tester.element(card)).hasPrimaryFocus, isTrue);
     }
   }
+
+  testWidgets('right promotes the next title into the expanded lead card', (
+    tester,
+  ) async {
+    matchOnThisIsolate();
+    final store = await longRowLibrary();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    final first = find.byKey(
+      const ValueKey('card-https://example.com/movie/long-8.mkv'),
+    );
+    final next = find.byKey(
+      const ValueKey('card-https://example.com/movie/long-7.mkv'),
+    );
+    final leadingLeft = tester.getTopLeft(first).dx;
+    expect(
+      tester.getSize(first).width,
+      greaterThan(tester.getSize(next).width),
+    );
+    expect(
+      find.descendant(of: first, matching: find.text('Film 8')),
+      findsOneWidget,
+    );
+    final synopsis = tester.widget<Text>(
+      find.descendant(of: first, matching: find.text('All about Film 8.')),
+    );
+    expect(synopsis.maxLines, inInclusiveRange(2, 3));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+
+    expect(Focus.of(tester.element(next)).hasPrimaryFocus, isTrue);
+    expect(tester.getTopLeft(next).dx, closeTo(leadingLeft, 0.5));
+    expect(
+      tester.getSize(next).width,
+      greaterThan(tester.getSize(first).width),
+    );
+    expect(
+      find.descendant(of: next, matching: find.text('Film 7')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('live rows keep compact cards', (tester) async {
+    matchOnThisIsolate();
+    final store = await libraryWith();
+    await store.toggleFavorite(live);
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(appWith(store));
+    await tester.pumpAndSettle();
+
+    MediaRow row(String title) => tester
+        .widgetList<MediaRow>(find.byType(MediaRow, skipOffstage: false))
+        .singleWhere((row) => row.title == title);
+    expect(row('FAVOURITE CHANNELS').leadingActive, isFalse);
+    expect(row('TRENDING MOVIES').leadingActive, isTrue);
+    final trending = find.byWidget(row('TRENDING MOVIES'), skipOffstage: false);
+    expect(
+      tester
+          .widgetList<MediaCard>(
+            find.descendant(
+              of: trending,
+              matching: find.byType(MediaCard, skipOffstage: false),
+              skipOffstage: false,
+            ),
+          )
+          .every((card) => !card.expanded),
+      isTrue,
+      reason: 'an unfocused on-demand row must keep ordinary cards',
+    );
+  });
 
   testWidgets('right at the end of a row bounces rather than dropping a row', (
     tester,

@@ -156,6 +156,7 @@ class MediaInfo {
     this.certificate,
     this.duration,
     this.cover,
+    this.backdrop,
   });
 
   final String? plot;
@@ -170,6 +171,10 @@ class MediaInfo {
   final String? duration;
   final String? cover;
 
+  /// A wide promotional still supplied by some panels. Unlike [cover], this
+  /// is intended for a landscape surface such as the focused home card.
+  final String? backdrop;
+
   bool get isEmpty =>
       plot == null &&
       genre == null &&
@@ -178,7 +183,9 @@ class MediaInfo {
       released == null &&
       rating == null &&
       certificate == null &&
-      duration == null;
+      duration == null &&
+      cover == null &&
+      backdrop == null;
 
   /// Fills anything this reply left out from [other], so a detail a catalogue
   /// row already carried is not lost to a thinner per-title lookup.
@@ -194,6 +201,7 @@ class MediaInfo {
           certificate: certificate ?? other.certificate,
           duration: duration ?? other.duration,
           cover: cover ?? other.cover,
+          backdrop: backdrop ?? other.backdrop,
         );
 
   /// Reads the assorted key spellings different panels use.
@@ -213,7 +221,23 @@ class MediaInfo {
       return null;
     }
 
-    final cover = read(['movie_image', 'cover_big', 'cover', 'backdrop_path']);
+    String? readUrl(List<String> keys) {
+      for (final key in keys) {
+        final raw = value[key];
+        final candidate = raw is List
+            ? raw.cast<Object?>().firstWhere(
+                (entry) => entry?.toString().trim().isNotEmpty ?? false,
+                orElse: () => null,
+              )
+            : raw;
+        final text = candidate?.toString().trim() ?? '';
+        if (text.isNotEmpty && text != '0' && text != 'null') return text;
+      }
+      return null;
+    }
+
+    final cover = read(['movie_image', 'cover_big', 'cover']);
+    final backdrop = readUrl(['backdrop_path', 'backdrop', 'backdrops']);
     return MediaInfo(
       plot: read(['plot', 'description', 'overview']),
       genre: read(['genre', 'genres']),
@@ -240,6 +264,9 @@ class MediaInfo {
       ]),
       duration: read(['duration', 'episode_run_time', 'runtime']),
       cover: cover == null ? null : networkUri(cover, base: base)?.toString(),
+      backdrop: backdrop == null
+          ? null
+          : networkUri(backdrop, base: base)?.toString(),
     );
   }
 }
@@ -824,6 +851,7 @@ class XtreamApi {
           if (episodeInfo.rating != null) 'rating': episodeInfo.rating!,
           if (episodeInfo.duration != null) 'duration': episodeInfo.duration!,
           if (episodeInfo.cover != null) 'cover': episodeInfo.cover!,
+          if (episodeInfo.backdrop != null) 'backdrop': episodeInfo.backdrop!,
         },
       ),
     );

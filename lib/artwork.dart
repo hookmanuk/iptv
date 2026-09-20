@@ -230,28 +230,45 @@ String sizedArtworkUrl(String url, int physicalWidth) {
 /// The same call [Image.network] takes, so that every picture in the app is
 /// fetched the once whichever screen it is on.
 class Artwork extends StatelessWidget {
-  const Artwork(this.url, {super.key, this.fit, required this.errorBuilder});
+  const Artwork(
+    this.url, {
+    super.key,
+    this.fit,
+    this.cacheWidth,
+    this.cacheHeight,
+    this.onFrame,
+    required this.errorBuilder,
+  });
 
   final String url;
   final BoxFit? fit;
+  final int? cacheWidth;
+  final int? cacheHeight;
+  final VoidCallback? onFrame;
   final ImageErrorWidgetBuilder errorBuilder;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final pixelRatio = MediaQuery.devicePixelRatioOf(context);
-      final width = _physicalPixels(constraints.maxWidth, pixelRatio);
-      final height = _physicalPixels(constraints.maxHeight, pixelRatio);
-      final resolvedUrl = sizedArtworkUrl(url, width ?? 780);
-      final provider = ResizeImage(
-        CachedArtwork(resolvedUrl),
-        width: width,
-        height: height,
-        // Preserve the source's aspect ratio while bounding decoded memory.
-        // Card posters already have the same shape as their destination.
-        policy: ResizeImagePolicy.fit,
+      final width =
+          cacheWidth ?? _physicalPixels(constraints.maxWidth, pixelRatio);
+      final height =
+          cacheHeight ?? _physicalPixels(constraints.maxHeight, pixelRatio);
+      final provider = artworkImageProvider(url, width: width, height: height);
+      return Image(
+        image: provider,
+        fit: fit,
+        // A carousel frequently replaces a compact poster with a backdrop.
+        // Retain the decoded poster until the next image has a frame instead
+        // of flashing the card's grey fallback between them.
+        gaplessPlayback: true,
+        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
+          if (frame != null || wasSynchronouslyLoaded) onFrame?.call();
+          return child;
+        },
+        errorBuilder: errorBuilder,
       );
-      return Image(image: provider, fit: fit, errorBuilder: errorBuilder);
     },
   );
 
@@ -260,3 +277,16 @@ class Artwork extends StatelessWidget {
     return (logicalPixels * pixelRatio).ceil().clamp(1, 2048);
   }
 }
+
+/// The exact cache key used by [Artwork], exposed so a next-card backdrop can
+/// be decoded during idle time and displayed without a placeholder later.
+ImageProvider<Object> artworkImageProvider(
+  String url, {
+  int? width,
+  int? height,
+}) => ResizeImage(
+  CachedArtwork(sizedArtworkUrl(url, width ?? 780)),
+  width: width,
+  height: height,
+  policy: ResizeImagePolicy.fit,
+);

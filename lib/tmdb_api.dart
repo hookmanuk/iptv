@@ -194,6 +194,7 @@ class TmdbPersonCredit {
 class TmdbTitleDetails {
   const TmdbTitleDetails({
     this.certificate,
+    this.backdropPath,
     this.directors = const [],
     this.cast = const [],
   });
@@ -201,15 +202,24 @@ class TmdbTitleDetails {
   /// The age certificate, as the preferred certifying body awarded it.
   final String? certificate;
 
+  /// TMDB's wide promotional image, used by focused home cards rather than
+  /// stretching a portrait poster across the row.
+  final String? backdropPath;
+
   /// A film's director, or the people a show is credited to.
   final List<TmdbPerson> directors;
 
   /// The billed leads, in the order TMDB bills them.
   final List<TmdbPerson> cast;
 
-  bool get isEmpty => certificate == null && directors.isEmpty && cast.isEmpty;
+  bool get isEmpty =>
+      certificate == null &&
+      backdropPath == null &&
+      directors.isEmpty &&
+      cast.isEmpty;
   Map<String, dynamic> toJson() => {
     if (certificate != null) 'certificate': certificate,
+    if (backdropPath != null) 'backdrop': backdropPath,
     if (directors.isNotEmpty)
       'directors': [for (final person in directors) person.toJson()],
     if (cast.isNotEmpty) 'cast': [for (final person in cast) person.toJson()],
@@ -223,6 +233,7 @@ class TmdbTitleDetails {
     ];
     return TmdbTitleDetails(
       certificate: value['certificate'] as String?,
+      backdropPath: value['backdrop'] as String?,
       directors: people(value['directors']),
       cast: people(value['cast']),
     );
@@ -484,6 +495,7 @@ class TmdbApi {
     final cast = credits is Map ? credits['cast'] : null;
     return TmdbTitleDetails(
       certificate: _certificate(decoded, movie: movie),
+      backdropPath: decoded['backdrop_path']?.toString(),
       directors: movie
           ? _crewNamed(crew, const {'director'})
           : _creators(decoded['created_by'], crew),
