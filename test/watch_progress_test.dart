@@ -809,23 +809,94 @@ void main() {
       ];
       await store.rememberSeriesEpisodes(firstSeries.url, firstEpisodes);
       await store.rememberSeriesEpisodes(secondSeries.url, secondEpisodes);
+      store.clock = () => DateTime(2026, 1, 10);
       await store.markWatched(secondEpisodes.first.url);
-      // First Series was watched more recently, but Second Series has the
-      // newer episode and therefore leads the TV queue.
+      store.clock = () => DateTime(2026, 1, 20);
       await store.markWatched(firstEpisodes.first.url);
+      // First Series was watched more recently, but Second Series' next
+      // episode aired later still, so it leads the TV queue.
       expect(store.inProgressSeries().map((item) => item.url), [
         secondSeries.url,
         firstSeries.url,
       ]);
 
-      await store.rememberSeriesEpisodes(firstSeries.url, [
-        ...firstEpisodes,
-        episode('21', 3, '2026-03-01'),
-      ]);
+      // Watching First Series after that episode aired brings it back ahead.
+      store.clock = () => DateTime(2026, 2, 20);
+      await store.recordProgress(
+        firstEpisodes.last.url,
+        const Duration(minutes: 20),
+        hour,
+      );
       expect(store.inProgressSeries().map((item) => item.url), [
         firstSeries.url,
         secondSeries.url,
       ]);
+    });
+
+    test('dates a series by its next episode, not its newest', () async {
+      final store = await makeLibrary();
+      const firstSeries = Channel(
+        name: 'First Series',
+        url: 'https://example.com/series/23',
+        kind: MediaKind.series,
+        seriesId: '23',
+      );
+      const secondSeries = Channel(
+        name: 'Second Series',
+        url: 'https://example.com/series/24',
+        kind: MediaKind.series,
+        seriesId: '24',
+      );
+      await store.replace(const [firstSeries, secondSeries], 'Test');
+
+      Channel episode(String seriesId, int number, String released) => Channel(
+        name: 'Episode $number',
+        url: 'https://example.com/series/$seriesId/$number.mkv',
+        kind: MediaKind.movie,
+        metadata: {'episode': 'true', 'released': released},
+      );
+
+      final firstEpisodes = [
+        episode('23', 1, '2026-01-01'),
+        episode('23', 2, '2026-01-08'),
+      ];
+      final secondEpisodes = [
+        episode('24', 1, '2026-01-01'),
+        episode('24', 2, '2026-01-08'),
+        episode('24', 3, '2026-03-01'),
+      ];
+      await store.rememberSeriesEpisodes(firstSeries.url, firstEpisodes);
+      await store.rememberSeriesEpisodes(secondSeries.url, secondEpisodes);
+      store.clock = () => DateTime(2026, 1, 10);
+      await store.markWatched(secondEpisodes.first.url);
+      store.clock = () => DateTime(2026, 1, 20);
+      await store.markWatched(firstEpisodes.first.url);
+      // Second Series has a newer episode, but the one to watch next in it
+      // aired before First Series was last watched.
+      expect(store.inProgressSeries().map((item) => item.url), [
+        firstSeries.url,
+        secondSeries.url,
+      ]);
+
+      // Catching up to the newest episode makes it the one that counts.
+      store.clock = () => DateTime(2026, 1, 15);
+      await store.markWatched(secondEpisodes[1].url);
+      expect(store.inProgressSeries().map((item) => item.url), [
+        secondSeries.url,
+        firstSeries.url,
+      ]);
+    });
+
+    test('keeps when progress was recorded across a restart', () async {
+      final store = await makeLibrary();
+      final parts = episodes(2);
+      store.clock = () => DateTime(2026, 5, 6, 7, 8);
+      await store.markWatched(parts.first.url);
+      final restored = Library(await SharedPreferences.getInstance());
+      expect(
+        restored.progressFor(parts.first.url)?.at,
+        DateTime(2026, 5, 6, 7, 8),
+      );
     });
 
     test('gives the mixed queue the same series order as the TV one', () async {
@@ -866,6 +937,7 @@ void main() {
       ];
       await store.rememberSeriesEpisodes(firstSeries.url, firstEpisodes);
       await store.rememberSeriesEpisodes(secondSeries.url, secondEpisodes);
+      store.clock = () => DateTime(2026, 1, 15);
       await store.markWatched(secondEpisodes.first.url);
       await store.markWatched(firstEpisodes.first.url);
       // The film sits between the two series by recency, and stays there.
@@ -988,9 +1060,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // The bar comes up on a button rather than on the player behind it, so a
-    // remote has somewhere to go from the first press.
-    expect(FocusManager.instance.primaryFocus?.debugLabel, 'close player');
+    // The bar comes up on play/pause rather than on the player behind it, so
+    // a remote has somewhere to go from the first press, and OK pauses
+    // rather than closing the player.
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'play pause');
     final opened = FocusManager.instance.primaryFocus;
 
     // Left moves along the bar rather than doing nothing.
@@ -1037,9 +1110,21 @@ void main() {
     );
     await tester.pump();
 
+    // The bar opens on play/pause.
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'play pause');
+
     // Up reaches the bar from every button, the close button at the far
     // right included: it sits beyond the track's own right edge, and used to
     // find nothing above it and drop the focus altogether.
+    Focus.of(
+      tester.element(
+        find.descendant(
+          of: find.byTooltip('Close player'),
+          matching: find.byType(Icon),
+        ),
+      ),
+    ).requestFocus();
+    await tester.pump();
     expect(FocusManager.instance.primaryFocus?.debugLabel, 'close player');
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pumpAndSettle();

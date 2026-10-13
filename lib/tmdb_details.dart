@@ -68,10 +68,12 @@ class TmdbDetails extends ChangeNotifier {
   bool get configured =>
       detailsLoader != null || credentials.configured || TmdbApi.configured;
 
-  /// Films and series are looked up; a live channel has no TMDB entry, and an
-  /// episode is described by the series it belongs to rather than on its own.
+  /// Films and series are looked up; a live channel or a programme out of
+  /// its archive has no TMDB entry, and an episode is described by the series
+  /// it belongs to rather than on its own.
   static bool supported(Channel channel) =>
-      channel.kind != MediaKind.live && !channel.isEpisode;
+      (channel.kind == MediaKind.movie || channel.kind == MediaKind.series) &&
+      !channel.isEpisode;
 
   /// What a title is remembered under: its name without the provider's
   /// punctuation, and the release year the provider named, since a catalogue

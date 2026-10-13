@@ -19,10 +19,17 @@ const startedFraction = 0.05;
 
 /// How far through an item the viewer got.
 class WatchProgress {
-  const WatchProgress({required this.position, required this.duration});
+  const WatchProgress({
+    required this.position,
+    required this.duration,
+    this.at,
+  });
 
   final Duration position;
   final Duration duration;
+
+  /// When this was recorded. Null for progress saved before it was stamped.
+  final DateTime? at;
 
   double get fraction => duration.inMilliseconds <= 0
       ? 0
@@ -37,6 +44,7 @@ class WatchProgress {
   Map<String, dynamic> toJson() => {
     'position': position.inMilliseconds,
     'duration': duration.inMilliseconds,
+    if (at != null) 'at': at!.millisecondsSinceEpoch,
   };
 
   static WatchProgress? fromJson(Object? value) {
@@ -44,9 +52,11 @@ class WatchProgress {
     final position = (value['position'] as num?)?.toInt();
     final duration = (value['duration'] as num?)?.toInt();
     if (position == null || duration == null || duration <= 0) return null;
+    final at = (value['at'] as num?)?.toInt();
     return WatchProgress(
       position: Duration(milliseconds: position.clamp(0, duration)),
       duration: Duration(milliseconds: duration),
+      at: at == null ? null : DateTime.fromMillisecondsSinceEpoch(at),
     );
   }
 }
@@ -320,9 +330,19 @@ class Library extends ChangeNotifier {
   Channel? channelForUrl(String url) =>
       (_byUrl ??= {for (final channel in channels) channel.url: channel})[url];
 
+  /// Catch Up is the live channels the provider keeps an archive of, filed
+  /// under their own live categories; its programmes are fetched as a
+  /// channel is opened and are never part of the library.
   List<Channel> _allOfKind(MediaKind kind) => _kindChannels.putIfAbsent(
     kind,
-    () => List.unmodifiable(channels.where((channel) => channel.kind == kind)),
+    () => List.unmodifiable(
+      kind == MediaKind.catchup
+          ? channels.where(
+              (channel) =>
+                  channel.kind == MediaKind.live && channel.catchupDays != null,
+            )
+          : channels.where((channel) => channel.kind == kind),
+    ),
   );
 
   List<String> groupsOfKind(MediaKind kind) {
@@ -409,6 +429,10 @@ class Library extends ChangeNotifier {
   /// channel list.
   final Map<String, WatchProgress> _progress = {};
   Future<void> _pendingProgress = Future.value();
+
+  /// Stamps recorded progress. Tests replace it to order watches in time.
+  @visibleForTesting
+  DateTime Function() clock = DateTime.now;
 
   /// The episode URLs of each series that has been opened, so the home screen
   /// can show a watched count for it.
@@ -549,10 +573,11 @@ class Library extends ChangeNotifier {
   }
 
   /// Series part-way through: something of them is watched, or an episode is
-  /// mid-play, and something is left. The series with the newest released
-  /// episode comes first, so a newly added episode brings its series back to
-  /// the head of the row. Watch recency breaks ties and orders series whose
-  /// provider supplied no episode dates.
+  /// mid-play, and something is left. Each series is placed by whichever is
+  /// newer of when its next episode to watch aired and when any of it was last
+  /// watched, newest first — so either carrying on with a series or a fresh
+  /// episode arriving for it brings it back to the head of the row. Watch
+  /// order breaks ties and orders series with neither date known.
   ///
   /// A series answers for itself here rather than through its episodes: what
   /// is left of one is a list to pick from, and its card opens on the episode
@@ -562,43 +587,69 @@ class Library extends ChangeNotifier {
     final series = _channelsOfKind(MediaKind.series);
     final started = _startedSeries().toList();
     final watchOrder = {for (final (index, url) in started.indexed) url: index};
+    final activity = {for (final url in started) url: _seriesActivity(url)};
     started.sort((left, right) {
-      final leftRelease = latestEpisodeRelease(left);
-      final rightRelease = latestEpisodeRelease(right);
-      if (leftRelease != null || rightRelease != null) {
-        if (leftRelease == null) return 1;
-        if (rightRelease == null) return -1;
-        final byRelease = rightRelease.compareTo(leftRelease);
-        if (byRelease != 0) return byRelease;
+      final leftAt = activity[left];
+      final rightAt = activity[right];
+      if (leftAt != null || rightAt != null) {
+        if (leftAt == null) return 1;
+        if (rightAt == null) return -1;
+        final byActivity = rightAt.compareTo(leftAt);
+        if (byActivity != 0) return byActivity;
       }
       return watchOrder[left]!.compareTo(watchOrder[right]!);
     });
     return [for (final url in started) ?series[url]];
   }
 
+  /// The later of when the episode to watch next in [seriesUrl] aired and
+  /// when any of its episodes was last watched, or null when neither is known.
+  /// This is what orders the In Progress queue.
+  DateTime? _seriesActivity(String seriesUrl) {
+    final episodes = _episodeChannels[seriesUrl] ?? const <Channel>[];
+    DateTime? latest;
+    void consider(DateTime? at) {
+      if (at != null && (latest == null || at.isAfter(latest!))) latest = at;
+    }
+
+    for (final episode in episodes) {
+      consider(_progress[episode.url]?.at);
+    }
+    if (episodes.isNotEmpty) {
+      final next = episodes[resumeIndex(episodes)];
+      if (!isWatched(next.url)) consider(_episodeRelease(next));
+    }
+    return latest;
+  }
+
   /// When the newest episode of [seriesUrl] was released, of the episodes
   /// that have been recorded for it, or null where the provider dated none of
-  /// them. This is what orders the In Progress queue, and what a series card
-  /// in that queue says of itself.
+  /// them. This is what a series card in the In Progress queue says of itself.
   DateTime? latestEpisodeRelease(String seriesUrl) {
     DateTime? latest;
     for (final episode in _episodeChannels[seriesUrl] ?? const <Channel>[]) {
-      final raw = episode.metadata['released']?.trim();
-      if (raw == null || raw.isEmpty) continue;
-      DateTime? released = DateTime.tryParse(raw);
-      final timestamp = int.tryParse(raw);
-      if (released == null && timestamp != null) {
-        // Xtream providers use both seconds and milliseconds for timestamps.
-        released = DateTime.fromMillisecondsSinceEpoch(
-          raw.length <= 10 ? timestamp * 1000 : timestamp,
-          isUtc: true,
-        );
-      }
+      final released = _episodeRelease(episode);
       if (released != null && (latest == null || released.isAfter(latest))) {
         latest = released;
       }
     }
     return latest;
+  }
+
+  /// When the provider says [episode] was released, or null where it gave no
+  /// date or one that cannot be read.
+  static DateTime? _episodeRelease(Channel episode) {
+    final raw = episode.metadata['released']?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final released = DateTime.tryParse(raw);
+    if (released != null) return released;
+    final timestamp = int.tryParse(raw);
+    if (timestamp == null) return null;
+    // Xtream providers use both seconds and milliseconds for timestamps.
+    return DateTime.fromMillisecondsSinceEpoch(
+      raw.length <= 10 ? timestamp * 1000 : timestamp,
+      isUtc: true,
+    );
   }
 
   /// What there is to carry on with, of every kind at once: films left
@@ -608,8 +659,8 @@ class Library extends ChangeNotifier {
   ///
   /// Films come in order of recency, most recently watched first. The series
   /// hold the places recency gives them, but fill those places in the order
-  /// [inProgressSeries] puts them in, so a series with a newly released
-  /// episode comes first among the series wherever the row is shown — this
+  /// [inProgressSeries] puts them in, so the series with the newest activity
+  /// comes first among the series wherever the row is shown — this
   /// list and the one the TV filter shows agree on which series leads.
   List<Channel> inProgressAny() {
     final films = _channelsOfKind(MediaKind.movie);
@@ -702,17 +753,18 @@ class Library extends ChangeNotifier {
     if (duration <= Duration.zero) return Future.value();
     return _setProgress(
       url,
-      WatchProgress(position: position, duration: duration),
+      WatchProgress(position: position, duration: duration, at: clock()),
     );
   }
 
   /// Marks several items at once, for "mark all up to here".
   Future<void> markManyWatched(Iterable<String> urls) {
+    final at = clock();
     for (final url in urls) {
       final duration = _progress[url]?.duration ?? const Duration(seconds: 1);
       _progress
         ..remove(url)
-        ..[url] = WatchProgress(position: duration, duration: duration);
+        ..[url] = WatchProgress(position: duration, duration: duration, at: at);
     }
     while (_progress.length > _maxProgressEntries) {
       _progress.remove(_progress.keys.first);
@@ -727,7 +779,7 @@ class Library extends ChangeNotifier {
     final duration = existing?.duration ?? const Duration(seconds: 1);
     return _setProgress(
       url,
-      WatchProgress(position: duration, duration: duration),
+      WatchProgress(position: duration, duration: duration, at: clock()),
       notify: true,
     );
   }

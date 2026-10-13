@@ -90,6 +90,7 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
     final load = widget.loader;
     if (account == null ||
         load == null ||
+        widget.channel.kind == MediaKind.catchup ||
         (widget.isEpisode || widget.channel.metadata['episode'] == 'true')) {
       return;
     }
@@ -118,6 +119,7 @@ class _MediaInfoDialogState extends State<MediaInfoDialog> {
           ? 'Episode'
           : 'Film',
     MediaKind.series => 'Series',
+    MediaKind.catchup => 'Catch-up programme',
   };
 
   String? get _watchedLabel {
@@ -389,7 +391,8 @@ class _HomeMediaPreviewState extends State<HomeMediaPreview> {
     if (account == null ||
         loader == null ||
         widget.channel.isEpisode ||
-        widget.channel.kind == MediaKind.live) {
+        widget.channel.kind == MediaKind.live ||
+        widget.channel.kind == MediaKind.catchup) {
       return null;
     }
     return loader(account, widget.channel);

@@ -149,11 +149,21 @@ The screen is held awake for as long as the player is open, since a television's
 
 On Android, playback uses AndroidX Media3/ExoPlayer with a native `SurfaceView`. Video and audio therefore use the Fire TV's native codec pipeline, including Dolby audio negotiation, while embedded subtitle tracks remain selectable from the app's subtitle button. Windows continues to use media_kit.
 
-The bar opens with the close button focused, so a remote's left and right have somewhere to go from the moment it appears; controls brought up by a tap or by the player opening take the focus onto the buttons at the first direction pressed.
+The bar opens with the play/pause button focused, so a remote's OK pauses rather than closing the player, and its left and right have somewhere to go from the moment it appears; controls brought up by a tap or by the player opening take the focus onto the buttons at the first direction pressed.
 
 Where a stream carries more than one audio track, the English one is chosen automatically — read from the track's language code (`en`, `eng`, `en-US`) or from its name — and the subtitle button turns on the English subtitle track rather than whichever came first. A commentary, described or hearing-impaired track is only taken when English is on offer nowhere else. Captions that take playback down with them — a track the decoder cannot handle — are switched off again and the stream is picked up where it stopped, with the subtitle button left dead for the rest of it rather than offering a track that has already failed.
 
 A failed stream keeps its controls up rather than fading them away, and OK retries it from wherever focus happens to be — the Retry button on the overlay cannot be reached by a remote.
+
+## Catch Up
+
+**Catch Up** is the fourth catalogue on the sidebar's switch, after Live, Movies and TV. It lists the live channels your provider keeps an archive of — those it flags `tv_archive` in `get_live_streams` — under the provider's own live categories, with the category filter and search working as they do on Live. Each row says how far back its archive reaches: `7 days of catch-up`.
+
+Opening a channel replaces the list with what its archive can replay, newest first, fetched from the provider's `get_simple_data_table` as it opens. Each programme names the day and the slot it went out in, in the device's own time. Only programmes that have finished and that the provider marks `has_archive` are listed — anything still on air, or that the provider no longer holds, would only fail to play. A failed load offers **Try again**; Back returns to the channel list.
+
+A programme plays from the provider's `timeshift` path: its running time in whole minutes, rounded up, its start as `YYYY-MM-DD:HH-MM`, and the channel's id. The start is taken from the listing's own `start` field rather than converted from its timestamp, since the timeshift endpoint reads it in the server's time zone, which the listing already speaks. It is a recording rather than a live stream, so it has a progress bar and can be scrubbed, and its position is remembered for resuming. Programmes are not stored in the library and cannot be starred; the channel itself can be, as on Live.
+
+The archive flag arrives with the catalogue, so a library imported before this existed shows no catch-up channels until it is next refreshed — which happens on its own once a day, or straight away with the refresh button. M3U playlists carry no archive information and never fill this list.
 
 ## Frame rate matching on Fire TV and Android TV
 

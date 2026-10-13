@@ -114,6 +114,10 @@ Future<XtreamImport> _refreshCatalogueWorker(
 typedef SeriesLoader =
     Future<List<Channel>> Function(XtreamAccount account, String seriesId);
 
+/// Lists the programmes a live channel's archive can replay, newest first.
+typedef CatchupLoader =
+    Future<List<Channel>> Function(XtreamAccount account, Channel channel);
+
 /// Fetches the provider's description of a film or series.
 typedef InfoLoader =
     Future<MediaInfo> Function(XtreamAccount account, Channel channel);
@@ -556,6 +560,119 @@ class XtreamApi {
     }
   }
 
+  /// The programmes [channel]'s archive can replay, newest first.
+  ///
+  /// `get_simple_data_table` answers with the channel's whole guide, past and
+  /// future, titles and descriptions base64-encoded. Only programmes that have
+  /// finished and that the provider marks `has_archive` are kept: anything
+  /// else would ask the timeshift endpoint for a recording it does not hold.
+  Future<List<Channel>> catchupProgrammes(
+    XtreamAccount account,
+    Channel channel, {
+    DateTime? now,
+  }) async {
+    final id = channel.liveStreamId;
+    if (id == null || !_idPattern.hasMatch(id)) {
+      throw const XtreamException('This channel has no catch-up.');
+    }
+    try {
+      final data = await _get(
+        _apiUri(account, 'get_simple_data_table', {'stream_id': id}),
+      );
+      final listings = data is Map ? data['epg_listings'] : null;
+      final clock = now ?? DateTime.now();
+      // A live channel plays as HLS where the account allows nothing else,
+      // and its recordings are served the same way.
+      final extension = channel.url.toLowerCase().endsWith('.m3u8')
+          ? 'm3u8'
+          : 'ts';
+      final dated = <(int, Channel)>[];
+      final seen = <String>{};
+      for (final item in listings is List ? listings : const []) {
+        if (item is! Map) continue;
+        final archived = item['has_archive']?.toString().trim();
+        if (archived != '1' && archived != 'true') continue;
+        final start = int.tryParse(item['start_timestamp']?.toString() ?? '');
+        final stop = int.tryParse(item['stop_timestamp']?.toString() ?? '');
+        if (start == null || stop == null || stop <= start) continue;
+        final begins = DateTime.fromMillisecondsSinceEpoch(
+          start * 1000,
+          isUtc: true,
+        );
+        final ends = DateTime.fromMillisecondsSinceEpoch(
+          stop * 1000,
+          isUtc: true,
+        );
+        // Still on air: the archive cannot replay what has not finished.
+        if (ends.isAfter(clock)) continue;
+        final stamp =
+            timeshiftStart(item['start']?.toString()) ??
+            _timeshiftStamp(begins);
+        if (!seen.add(stamp)) continue;
+        // Whole minutes, rounded up, so the recording is not cut short.
+        final minutes = (stop - start + 59) ~/ 60;
+        final title = _decodeGuideText(item['title']);
+        final plot = _decodeGuideText(item['description']);
+        dated.add((
+          start,
+          Channel(
+            name: title ?? 'Programme',
+            url: _streamUrl(
+              account,
+              'timeshift',
+              '$minutes/$stamp/$id.$extension',
+            ),
+            group: formatGuideDay(begins.toLocal()),
+            logo: channel.logo,
+            headers: channel.headers,
+            kind: MediaKind.catchup,
+            metadata: {
+              'channel': channel.name,
+              'start': begins.toIso8601String(),
+              'end': ends.toIso8601String(),
+              'plot': ?plot,
+            },
+          ),
+        ));
+      }
+      dated.sort((a, b) => b.$1.compareTo(a.$1));
+      return [for (final (_, programme) in dated) programme];
+    } on XtreamException {
+      rethrow;
+    } on TimeoutException {
+      throw const XtreamException(
+        'The server took too long to respond. Please try again.',
+      );
+    } catch (_) {
+      throw const XtreamException(
+        'Unable to load catch-up. Check your connection and try again.',
+      );
+    }
+  }
+
+  /// Guide text arrives base64-encoded from most panels and plain from a few,
+  /// so text that does not decode as UTF-8 base64 is taken as it came.
+  static String? _decodeGuideText(Object? value) {
+    final raw = value?.toString().trim() ?? '';
+    if (raw.isEmpty) return null;
+    String text;
+    try {
+      text = utf8.decode(base64.decode(raw));
+    } catch (_) {
+      text = raw;
+    }
+    text = text.trim();
+    return text.isEmpty ? null : text;
+  }
+
+  /// A UTC instant as the timeshift path writes it, for a programme whose
+  /// listing carried no `start` of its own.
+  static String _timeshiftStamp(DateTime utc) {
+    String pad(int value) => value.toString().padLeft(2, '0');
+    return '${utc.year}-${pad(utc.month)}-${pad(utc.day)}'
+        ':${pad(utc.hour)}-${pad(utc.minute)}';
+  }
+
   /// What the provider says a film runs at, or null when it does not say.
   /// This is a metadata request: unlike reading the stream's own header, it
   /// does not open a second connection to the provider.
@@ -635,12 +752,26 @@ class XtreamApi {
         continue;
       }
       final name = item['name']?.toString().trim() ?? '';
+      // Panels flag an archived channel with `tv_archive` and say how many
+      // days it reaches back in `tv_archive_duration`. Only those carry the
+      // id their programmes are asked for, which keeps the rest as small as
+      // they were.
+      final archived = const [
+        '1',
+        'true',
+      ].contains(item['tv_archive']?.toString().trim().toLowerCase());
+      final days = int.tryParse(
+        item['tv_archive_duration']?.toString().trim() ?? '',
+      );
       channels.add(
         Channel(
           name: name.isEmpty ? 'Channel $id' : name,
           url: _streamUrl(account, 'live', '$id.$extension'),
           group: categories[item['category_id']?.toString()] ?? 'General',
           logo: _logo(account, item['stream_icon']),
+          metadata: archived && days != null && days > 0
+              ? {'liveStreamId': id, 'catchupDays': '$days'}
+              : const {},
         ),
       );
     }
@@ -954,6 +1085,7 @@ String _requestLabel(String id) => switch (id) {
   'get_vod_streams' => 'Movies',
   'get_series_categories' => 'TV categories',
   'get_series' => 'TV series',
+  'get_simple_data_table' => 'Catch-up programmes',
   _ => 'Provider request',
 };
 
@@ -966,4 +1098,50 @@ class _Episode {
   final int season;
   final int number;
   final Channel channel;
+}
+
+/// A guide listing's `start` — `2026-10-07 20:00:00`, in the provider's own
+/// time zone — as the timeshift path wants it: `2026-10-07:20-00`.
+///
+/// The listing's own wording is used rather than its Unix timestamp because
+/// the timeshift endpoint reads the time in the server's zone, which the
+/// listing already speaks and the device need not share. Null for anything
+/// not in that shape, so nothing unexpected reaches a URL path.
+String? timeshiftStart(String? start) {
+  final match = RegExp(
+    r'^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})',
+  ).firstMatch(start?.trim() ?? '');
+  return match == null ? null : '${match[1]}:${match[2]}-${match[3]}';
+}
+
+const _weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _guideMonthNames = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/// The day a programme went out, as `Tue 7 Oct`, in the viewer's own time.
+String formatGuideDay(DateTime local) =>
+    '${_weekdayNames[local.weekday - 1]} ${local.day} '
+    '${_guideMonthNames[local.month - 1]}';
+
+/// A programme's slot as `20:00–21:00`, in the viewer's own time.
+String formatGuideSlot(DateTime start, DateTime end) {
+  String clock(DateTime value) {
+    final local = value.toLocal();
+    return '${local.hour.toString().padLeft(2, '0')}:'
+        '${local.minute.toString().padLeft(2, '0')}';
+  }
+
+  return '${clock(start)}–${clock(end)}';
 }

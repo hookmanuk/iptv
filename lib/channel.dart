@@ -9,6 +9,15 @@ enum MediaKind {
   /// A series: a folder of episodes fetched from the provider when opened,
   /// rather than something that plays on its own.
   series,
+
+  /// A programme already broadcast, replayed from a live channel's archive.
+  /// Plays from a single URL like a film, but belongs to the channel it went
+  /// out on rather than to the catalogue: programmes are fetched when the
+  /// channel's archive is opened, never stored in the library.
+  ///
+  /// It also names the Catch Up catalogue, which lists the live channels the
+  /// provider keeps an archive for.
+  catchup,
 }
 
 /// What the series catalogue is called throughout the app. Providers call it
@@ -54,6 +63,18 @@ class Channel {
   /// What the provider said this runs at, when the catalogue supplied it.
   /// Used to match the display's refresh rate without reading the stream.
   double? get frameRate => double.tryParse(metadata['fps'] ?? '');
+
+  /// How many days back the provider keeps this live channel's broadcasts,
+  /// or null where it keeps none.
+  int? get catchupDays {
+    final days = int.tryParse(metadata['catchupDays'] ?? '');
+    return days != null && days > 0 ? days : null;
+  }
+
+  /// The provider's id for a live channel with an archive, which is what its
+  /// past programmes are asked for and replayed by. Kept apart from
+  /// [streamId], which names a film to the provider's film lookups.
+  String? get liveStreamId => metadata['liveStreamId'];
 
   /// True for a single episode of a series, which plays like a film but is
   /// listed, described and resumed as part of its series.

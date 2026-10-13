@@ -439,6 +439,7 @@ class IptvApp extends StatelessWidget {
     this.xtreamLoader,
     this.catalogueRefresher,
     this.seriesLoader,
+    this.catchupLoader,
     this.playbackBuilder,
     this.infoLoader,
     this.trendingLoader,
@@ -457,6 +458,10 @@ class IptvApp extends StatelessWidget {
   /// where the real provider request is used.
   final CatalogueRefresher? catalogueRefresher;
   final SeriesLoader? seriesLoader;
+
+  /// Lists a channel's archived programmes. Left null outside tests, where
+  /// the real provider request is used.
+  final CatchupLoader? catchupLoader;
   final PlaybackBuilder? playbackBuilder;
   final InfoLoader? infoLoader;
   final TrendingLoader? trendingLoader;
@@ -511,6 +516,7 @@ class IptvApp extends StatelessWidget {
       xtreamLoader: xtreamLoader,
       catalogueRefresher: catalogueRefresher,
       seriesLoader: seriesLoader,
+      catchupLoader: catchupLoader,
       playbackBuilder: playbackBuilder,
       infoLoader: infoLoader,
       trendingLoader: trendingLoader,
@@ -532,6 +538,7 @@ class HomeScreen extends StatefulWidget {
     this.xtreamLoader,
     this.catalogueRefresher,
     this.seriesLoader,
+    this.catchupLoader,
     this.playbackBuilder,
     this.infoLoader,
     this.trendingLoader,
@@ -550,6 +557,10 @@ class HomeScreen extends StatefulWidget {
   /// where the real provider request is used.
   final CatalogueRefresher? catalogueRefresher;
   final SeriesLoader? seriesLoader;
+
+  /// Lists a channel's archived programmes. Left null outside tests, where
+  /// the real provider request is used.
+  final CatchupLoader? catchupLoader;
   final PlaybackBuilder? playbackBuilder;
   final InfoLoader? infoLoader;
   final TrendingLoader? trendingLoader;
@@ -1022,6 +1033,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Channel? _selectedSeries;
   final _playerFocus = FocusNode(debugLabel: 'player');
   final _playerCloseFocus = FocusNode(debugLabel: 'close player');
+
+  /// Play/pause: where the bar puts the focus as it comes up, so OK on a
+  /// remote pauses rather than closing the player.
+  final _playerPlayFocus = FocusNode(debugLabel: 'play pause');
   final _playerScrubFocus = FocusNode(debugLabel: 'seek bar');
   final _playerControlsScope = FocusScopeNode(debugLabel: 'player controls');
   final _playbackController = PlaybackController();
@@ -1113,6 +1128,13 @@ class _HomeScreenState extends State<HomeScreen> {
   Channel? _series;
   List<Channel>? _episodes;
   String? _episodeError;
+
+  /// The channel the Catch Up catalogue has drilled into, and the programmes
+  /// its archive can replay once loaded. Like a series, it replaces the list
+  /// it was opened from until Back is pressed.
+  Channel? _archive;
+  List<Channel>? _programmes;
+  String? _programmeError;
 
   /// Who made each title, who is in it and how it was certified. Shared by
   /// every card and panel, so a title is looked up once however many places
@@ -1218,6 +1240,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshReport.dispose();
     _playerFocus.dispose();
     _playerCloseFocus.dispose();
+    _playerPlayFocus.dispose();
     _playerScrubFocus.dispose();
     _playerControlsScope.dispose();
     _scrubCommitTimer?.cancel();
@@ -1619,7 +1642,8 @@ class _HomeScreenState extends State<HomeScreen> {
         : _firstFocusable(_kindSwitchRegion);
     _focusRegion(
       _browserRegion,
-      _series != null && (_episodeReturnFocus.context?.mounted ?? false)
+      (_series != null || _archive != null) &&
+              (_episodeReturnFocus.context?.mounted ?? false)
           ? _episodeReturnFocus
           : (_browserReturnFocus.context?.mounted ?? false)
           ? _browserReturnFocus
@@ -2064,10 +2088,15 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Leaves whatever the catalogue has drilled into: a series' episodes or a
+  /// channel's archive.
   void _closeSeries() {
     _series = null;
     _episodes = null;
     _episodeError = null;
+    _archive = null;
+    _programmes = null;
+    _programmeError = null;
   }
 
   void _closeSeriesAndRestore() {
@@ -2278,8 +2307,8 @@ class _HomeScreenState extends State<HomeScreen> {
         // Before the bar has built there is no button to land on, and focus
         // has to go somewhere: the player itself answers the remote's keys,
         // retry included.
-        if (_playerCloseFocus.context != null) {
-          _playerCloseFocus.requestFocus();
+        if (_playerPlayFocus.context != null) {
+          _playerPlayFocus.requestFocus();
         } else {
           _playerFocus.requestFocus();
         }
@@ -2440,6 +2469,65 @@ class _HomeScreenState extends State<HomeScreen> {
       if (mounted && _series?.url == series.url) {
         setState(() => _episodeError = 'Unable to load this series.');
       }
+    }
+  }
+
+  /// Opens [channel]'s archive in the catalogue: the programmes it can replay,
+  /// newest first, fetched from the provider as it opens.
+  Future<void> _openArchive(Channel channel) async {
+    _browserReturnUrl = channel.url;
+    _seriesReturnOffset = _browserScroll.hasClients ? _browserScroll.offset : 0;
+    setState(() {
+      _closeSeries();
+      _archive = channel;
+      _restoreEpisodeUrl = null;
+      _episodeReturnUrl = null;
+      _endReorder();
+    });
+    _afterFrame(() {
+      if (_episodeScroll.hasClients) _episodeScroll.jumpTo(0);
+    });
+    // The programme list autofocuses its back button as it builds.
+    final account = widget.library.account;
+    if (account == null) {
+      setState(
+        () => _programmeError =
+            'Sign in with Xtream Codes again to load catch-up.',
+      );
+      return;
+    }
+    try {
+      final load = widget.catchupLoader ?? _loadCatchup;
+      final programmes = await load(account, channel);
+      if (!mounted || _archive?.url != channel.url) return;
+      setState(() => _programmes = programmes);
+      // The newest programme is the likeliest to be wanted, and the list
+      // leads with it.
+      _afterFrame(() {
+        if (mounted && _archive?.url == channel.url) {
+          _resumeFocus.requestFocus();
+        }
+      });
+    } on XtreamException catch (error) {
+      if (mounted && _archive?.url == channel.url) {
+        setState(() => _programmeError = error.message);
+      }
+    } catch (_) {
+      if (mounted && _archive?.url == channel.url) {
+        setState(() => _programmeError = 'Unable to load catch-up.');
+      }
+    }
+  }
+
+  Future<List<Channel>> _loadCatchup(
+    XtreamAccount account,
+    Channel channel,
+  ) async {
+    final client = http.Client();
+    try {
+      return await XtreamApi(client).catchupProgrammes(account, channel);
+    } finally {
+      client.close();
     }
   }
 
@@ -2734,6 +2822,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _selected == null &&
         _detail == null &&
         _series == null &&
+        _archive == null &&
         !_browserOpen &&
         !_reordering &&
         _moving == null;
@@ -2762,7 +2851,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // The details hold a series' episode list of their own, so they are
       // asked before the catalogue's.
       _closeDetail();
-    } else if (_series != null) {
+    } else if (_series != null || _archive != null) {
       _closeSeriesAndRestore();
     } else if (_browserOpen) {
       _setBrowserOpen(false);
@@ -3244,7 +3333,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final library = widget.library;
     final kinds = {
       for (final kind in MediaKind.values)
-        if (library.countOfKind(kind) > 0) kind,
+        if (kind != MediaKind.catchup && library.countOfKind(kind) > 0) kind,
     };
     // The filter is worth offering only once the library holds more than one
     // kind of thing, since otherwise every choice leaves the same rows. Both
@@ -3857,8 +3946,8 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _inProgressTitle = 'IN PROGRESS';
 
   /// What a series card in the In Progress row writes under its name: when
-  /// the newest episode the provider has dated came out, which is also what
-  /// orders that row. Null everywhere else, and for a series whose episodes
+  /// the newest episode the provider has dated came out. Null everywhere
+  /// else, and for a series whose episodes
   /// carry no dates, so the card falls back to its category as before.
   String? _newestEpisodeLabel(_HomeRow row, Channel channel) {
     if (row.title != _inProgressTitle || channel.kind != MediaKind.series) {
@@ -4153,10 +4242,17 @@ class _HomeScreenState extends State<HomeScreen> {
         child: SegmentedButton<MediaKind>(
           key: const Key('kind-switch'),
           showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(value: MediaKind.live, label: Text('Live')),
-            ButtonSegment(value: MediaKind.movie, label: Text('Movies')),
-            ButtonSegment(value: MediaKind.series, label: Text(kindLabelTv)),
+          segments: [
+            ButtonSegment(value: MediaKind.live, label: _kindLabel('Live')),
+            ButtonSegment(value: MediaKind.movie, label: _kindLabel('Movies')),
+            ButtonSegment(
+              value: MediaKind.series,
+              label: _kindLabel(kindLabelTv),
+            ),
+            ButtonSegment(
+              value: MediaKind.catchup,
+              label: _kindLabel('Catch Up'),
+            ),
           ],
           selected: {_kind},
           onSelectionChanged: (selection) {
@@ -4173,6 +4269,14 @@ class _HomeScreenState extends State<HomeScreen> {
       // is showing. Closing it puts Browse All back on the home screen.
       _browserClose(),
     ],
+  );
+
+  /// A segment's label, kept to one line. The four segments share the
+  /// sidebar's width equally, so the longest — Catch Up — would otherwise
+  /// wrap; on a sidebar too narrow even for that, it shrinks instead.
+  static Widget _kindLabel(String text) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Text(text, maxLines: 1, softWrap: false),
   );
 
   /// Closes the catalogue. It sits wherever the catalogue's heading is — beside
@@ -4205,13 +4309,11 @@ class _HomeScreenState extends State<HomeScreen> {
       if (saved == null ||
           groups.contains(saved) ||
           (_kind == MediaKind.live && saved == _recentLiveGroup) ||
-          (_kind != MediaKind.live &&
+          (_onDemand &&
               (saved == _inProgressGroup || saved == _recommendedGroup)) ||
           (_kind == MediaKind.movie &&
               saved == _recommendedDocumentariesGroup) ||
-          (_kind != MediaKind.live &&
-              _trendingAvailable &&
-              saved == _trendingGroup)) {
+          (_onDemand && _trendingAvailable && saved == _trendingGroup)) {
         return saved;
       }
     }
@@ -4229,8 +4331,12 @@ class _HomeScreenState extends State<HomeScreen> {
               )
               .firstOrNull;
     }
-    return _trendingAvailable ? _trendingGroup : null;
+    return _onDemand && _trendingAvailable ? _trendingGroup : null;
   }
+
+  /// Whether the browser is showing films or series, the two catalogues TMDB
+  /// knows about and progress is kept for.
+  bool get _onDemand => _kind == MediaKind.movie || _kind == MediaKind.series;
 
   Future<void> _loadSelectedGroup() async {
     if (_trendingView && !_trending.containsKey(_kind)) {
@@ -4397,6 +4503,9 @@ class _HomeScreenState extends State<HomeScreen> {
     MediaKind.series =>
       'No TV series in this library. Sign in with Xtream Codes to import a '
           'series catalogue.',
+    MediaKind.catchup =>
+      'No channels with catch-up. Your provider keeps no archive for these '
+          'channels, or the library needs refreshing to find out.',
   };
 
   String get _inProgressEmptyMessage => _kind == MediaKind.movie
@@ -4639,6 +4748,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _channelBrowser({bool sideBySide = false}) {
     final series = _series;
     if (series != null) return _seriesBrowser(series, sideBySide: sideBySide);
+    final archive = _archive;
+    if (archive != null) {
+      return _archiveBrowser(archive, sideBySide: sideBySide);
+    }
     final library = widget.library;
     final groups = library.groupsOfKind(_kind);
     final query = _search.text.toLowerCase().trim();
@@ -4708,8 +4821,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 // once something has been watched: Recently Viewed would
                 // otherwise be the one entry with no way to reach it.
                 if (groups.isNotEmpty ||
-                    _kind != MediaKind.live ||
-                    library.recentlyViewedLive.isNotEmpty)
+                    _onDemand ||
+                    (_kind == MediaKind.live &&
+                        library.recentlyViewedLive.isNotEmpty))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: FocusRing(
@@ -4739,7 +4853,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               value: _recentLiveGroup,
                               child: Text('Recently Viewed'),
                             ),
-                          if (_trendingAvailable && _kind != MediaKind.live)
+                          if (_trendingAvailable && _onDemand)
                             DropdownMenuItem<String>(
                               value: _trendingGroup,
                               child: Text(
@@ -4748,12 +4862,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                     : 'Trending this week',
                               ),
                             ),
-                          if (_kind != MediaKind.live)
+                          if (_onDemand)
                             const DropdownMenuItem<String>(
                               value: _inProgressGroup,
                               child: Text('In Progress'),
                             ),
-                          if (_kind != MediaKind.live)
+                          if (_onDemand)
                             DropdownMenuItem<String>(
                               value: _recommendedGroup,
                               child: Text(
@@ -4822,6 +4936,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     MediaKind.live => 'Search channels',
                     MediaKind.movie => 'Search movies',
                     MediaKind.series => 'Search TV series',
+                    MediaKind.catchup => 'Search catch-up channels',
                   },
                 ),
               ],
@@ -4958,6 +5073,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                     '$seen/$total watched',
                                   null => null,
                                 }
+                              : _kind == MediaKind.catchup
+                              ? switch (channel.catchupDays) {
+                                  1 => '1 day of catch-up',
+                                  final days => '$days days of catch-up',
+                                }
                               : null),
                 priority: score == null
                     ? null
@@ -4997,7 +5117,144 @@ class _HomeScreenState extends State<HomeScreen> {
                     : index == 0
                     ? _firstRowFocus
                     : null,
-                onPlay: () => _activateRow(channel),
+                onPlay: () => _kind == MediaKind.catchup
+                    ? _openArchive(channel)
+                    : _activateRow(channel),
+              );
+            },
+          ),
+      ],
+    );
+  }
+
+  /// The programmes one channel's archive can replay, drilled into from the
+  /// Catch Up catalogue. Each row says when it went out; the list leads with
+  /// the most recent, and the day each aired is its category.
+  Widget _archiveBrowser(Channel channel, {required bool sideBySide}) {
+    final programmes = _programmes;
+    final heading = Theme.of(
+      context,
+    ).textTheme.labelSmall?.copyWith(letterSpacing: 2, color: Colors.white54);
+    return CustomScrollView(
+      controller: _episodeScroll,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 20, 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      key: const Key('catchup-back'),
+                      focusNode: _seriesBackFocus,
+                      autofocus: true,
+                      tooltip: 'Back to catch-up channels',
+                      onPressed: _closeSeriesAndRestore,
+                      icon: const Icon(Icons.arrow_back_rounded),
+                    ),
+                    Expanded(child: Text('CATCH UP', style: heading)),
+                    _browserClose(),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 4, 0, 0),
+                  child: Text(
+                    channel.name,
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                if (programmes != null && _programmeError == null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 6, 0, 0),
+                    child: Text(
+                      '${programmes.length} programme'
+                      '${programmes.length == 1 ? '' : 's'}',
+                      style: const TextStyle(color: Colors.white54),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        if (_programmeError != null)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.error_outline, size: 32),
+                    const SizedBox(height: 12),
+                    Text(_programmeError!, textAlign: TextAlign.center),
+                    const SizedBox(height: 16),
+                    TextButton.icon(
+                      key: const Key('retry-catchup'),
+                      onPressed: () => _openArchive(channel),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (programmes == null)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: CircularProgressIndicator()),
+          )
+        else if (programmes.isEmpty)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'Nothing from this channel is archived yet.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, height: 1.5),
+                ),
+              ),
+            ),
+          )
+        else
+          SliverList.builder(
+            itemCount: programmes.length,
+            itemBuilder: (context, index) {
+              final programme = programmes[index];
+              final start = DateTime.tryParse(
+                programme.metadata['start'] ?? '',
+              );
+              final end = DateTime.tryParse(programme.metadata['end'] ?? '');
+              return ChannelTile(
+                channel: programme,
+                selected: _selected?.url == programme.url,
+                subtitle: start == null || end == null
+                    ? programme.group
+                    : '${programme.group} · ${formatGuideSlot(start, end)}',
+                focusNode: _restoreEpisodeUrl == programme.url
+                    ? _episodeReturnFocus
+                    : index == 0
+                    ? _resumeFocus
+                    : null,
+                onArrowUp: index == 0
+                    ? () => _seriesBackFocus.requestFocus()
+                    : null,
+                onArrowDown: index == programmes.length - 1 ? () {} : null,
+                onArrowRight: sideBySide ? _leaveBrowserForHome : null,
+                onHighlighted: (highlighted) {
+                  if (highlighted) _episodeReturnUrl = programme.url;
+                },
+                progress:
+                    widget.library.progressFor(programme.url)?.fraction ?? 0,
+                onMenu: () => _showItemMenu(programme),
+                onPlay: () => _open(programme),
               );
             },
           ),
@@ -5186,7 +5443,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.arrowDown) {
       _showControls();
-      (_scrubCameFrom ?? _playerCloseFocus).requestFocus();
+      (_scrubCameFrom ?? _playerPlayFocus).requestFocus();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowLeft) {
@@ -5346,6 +5603,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   _watchedThresholdReached = true;
                 }
                 if (!_upcomingClearedForPlayback &&
+                    channel.kind != MediaKind.catchup &&
                     fraction > startedFraction) {
                   _upcomingClearedForPlayback = true;
                   _removeStartedUpcoming(_selectedSeries ?? channel);
@@ -5472,6 +5730,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                       icon: const Icon(Icons.replay_30_rounded),
                                     ),
                                     IconButton(
+                                      focusNode: _playerPlayFocus,
                                       tooltip: _playbackController.playing
                                           ? 'Pause'
                                           : 'Play',
