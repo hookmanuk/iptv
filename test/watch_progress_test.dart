@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
+import 'package:iptv/media_card.dart';
 import 'package:iptv/playback.dart';
 import 'package:iptv/subtitle_preferences.dart';
 import 'package:iptv/xtream_api.dart';
@@ -1255,17 +1256,168 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
 
-    // Back in the episode list, on the episode that was just playing.
+    // Back in the episode list, on the first episode not watched — nothing
+    // of the one just playing was recorded, so that is still the first.
     expect(episodeRow(1), findsOneWidget);
-    final played = find.byKey(
-      const ValueKey('channel-https://example.com/series/12.mkv'),
-    );
-    expect(Focus.of(tester.element(played)).hasPrimaryFocus, isTrue);
+    expect(Focus.of(tester.element(episodeRow(1))).hasPrimaryFocus, isTrue);
 
     // A second press on the heels of the first belongs to leaving the player,
     // not to the list behind it.
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(episodeRow(1), findsOneWidget);
+  });
+
+  group('leaving an episode', () {
+    /// Opens the series in the browser with a player stub that hands back
+    /// the request, so a test can report progress and the end of the stream.
+    Future<PlaybackRequest Function()> openWithPlayer(
+      WidgetTester tester,
+      Library store,
+    ) async {
+      PlaybackRequest? request;
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        IptvApp(
+          library: store,
+          seriesLoader: (_, _) async => episodes(4),
+          playbackBuilder: (value) {
+            request = value;
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('browser-toggle')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('TV'));
+      await tester.pumpAndSettle();
+      await tester.tap(seriesRow);
+      await tester.pumpAndSettle();
+      return () => request!;
+    }
+
+    bool focused(WidgetTester tester, Finder row) =>
+        Focus.of(tester.element(row)).hasPrimaryFocus;
+
+    testWidgets('a finished episode returns to the list on the next one', (
+      tester,
+    ) async {
+      final store = await makeLibrary();
+      final request = await openWithPlayer(tester, store);
+      await tester.tap(episodeRow(1));
+      await tester.pumpAndSettle();
+
+      request().onProgress(hour, hour);
+      request().onCompleted();
+      await tester.pumpAndSettle();
+
+      expect(store.isWatched(episodes(4).first.url), isTrue);
+      expect(episodeRow(2), findsOneWidget);
+      expect(focused(tester, episodeRow(2)), isTrue);
+
+      // A Back meant for the player, landing just after it closed itself,
+      // does not take the viewer out of the series as well.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(focused(tester, episodeRow(2)), isTrue);
+    });
+
+    testWidgets('an episode played from the home details ends in the list', (
+      tester,
+    ) async {
+      final store = await makeLibrary();
+      await store.rememberSeriesEpisodes(series.url, episodes(4));
+      await store.markWatched(episodes(4).first.url);
+      PlaybackRequest? request;
+      await tester.binding.setSurfaceSize(const Size(1400, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        IptvApp(
+          library: store,
+          seriesLoader: (_, _) async => episodes(4),
+          playbackBuilder: (value) {
+            request = value;
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find.byWidgetPredicate(
+        (widget) => widget is MediaCard && widget.channel.url == series.url,
+        skipOffstage: false,
+      );
+      await tester.ensureVisible(card.first);
+      await tester.pumpAndSettle();
+      await tester.tap(card.first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('detail-back')), findsOneWidget);
+      await tester.tap(episodeRow(2));
+      await tester.pumpAndSettle();
+
+      request!.onProgress(const Duration(minutes: 55), hour);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // The details stood down for the catalogue's own series list.
+      expect(find.byKey(const Key('detail-back')), findsNothing);
+      expect(focused(tester, episodeRow(3)), isTrue);
+    });
+
+    testWidgets('leaving far enough in moves on to the next episode', (
+      tester,
+    ) async {
+      final store = await makeLibrary();
+      final request = await openWithPlayer(tester, store);
+      await tester.tap(episodeRow(2));
+      await tester.pumpAndSettle();
+
+      request().onProgress(const Duration(minutes: 55), hour);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      expect(focused(tester, episodeRow(3)), isTrue);
+    });
+
+    testWidgets('leaving part way through stays on that episode', (
+      tester,
+    ) async {
+      final store = await makeLibrary();
+      final request = await openWithPlayer(tester, store);
+      await tester.tap(episodeRow(2));
+      await tester.pumpAndSettle();
+
+      request().onProgress(const Duration(minutes: 20), hour);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      expect(focused(tester, episodeRow(2)), isTrue);
+    });
+  });
+
+  test('a series nobody has set subtitles for starts small and low', () async {
+    final store = await makeLibrary();
+    expect(
+      store.subtitlePreferencesFor(series.url),
+      isA<SubtitlePreferences>()
+          .having((value) => value.textScale, 'textScale', 0.8)
+          .having((value) => value.verticalPosition, 'position', 0.8),
+    );
+    // A film keeps the source's own placement.
+    expect(
+      store.subtitlePreferencesFor('https://example.com/live/1.ts').textScale,
+      1.0,
+    );
+    // What was chosen for a series stands.
+    await store.setSubtitlePreferences(
+      series.url,
+      const SubtitlePreferences(textScale: 1.2),
+    );
+    expect(store.subtitlePreferencesFor(series.url).textScale, 1.2);
   });
 }

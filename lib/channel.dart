@@ -88,6 +88,10 @@ class Channel {
       group.toLowerCase().contains('document') ||
       (metadata['genre']?.toLowerCase().contains('document') ?? false);
 
+  /// True for a film the provider filed under Cinema Cams: a recording made
+  /// in a cinema, too poor a copy to put forward as trending or recommended.
+  bool get isCinemaCam => group.toLowerCase().contains('cinema cam');
+
   /// The provider's own score out of ten, when the catalogue carried one.
   /// Values a provider gives out of five are left alone: they are shown as
   /// they were supplied rather than being rescaled into a different scale.

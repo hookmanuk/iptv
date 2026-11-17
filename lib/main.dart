@@ -377,6 +377,7 @@ class PlaybackRequest {
     required this.channel,
     required this.startAt,
     required this.onProgress,
+    required this.onCompleted,
     required this.retryToken,
     required this.onErrorChanged,
     required this.controller,
@@ -387,6 +388,9 @@ class PlaybackRequest {
   final Channel channel;
   final Duration? startAt;
   final void Function(Duration position, Duration duration) onProgress;
+
+  /// Called once the stream has played through to its end.
+  final VoidCallback onCompleted;
 
   /// Bumped to reopen the stream, which is how a remote retries a failure.
   final int retryToken;
@@ -1056,6 +1060,11 @@ class _HomeScreenState extends State<HomeScreen> {
   /// losing the viewer's place.
   DateTime? _playerClosedAt;
   static const _backGuard = Duration(milliseconds: 700);
+
+  /// After the player closes itself at the end of an episode, when a Back
+  /// meant for the player can arrive well after it has gone.
+  static const _completedBackGuard = Duration(seconds: 3);
+  Duration _closeGuard = _backGuard;
   Channel? _selected;
   String? _group;
 
@@ -2375,6 +2384,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _markBrowserRestore();
     });
     _playerClosedAt = DateTime.now();
+    _closeGuard = _backGuard;
     _setImmersive(false);
     unawaited(SystemChannel.keepScreenOn(false));
     // Playback hands the display back to the system as it shuts down, which
@@ -2385,6 +2395,10 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     // Watching something can be the first source a recommendation row has.
     _primeHomeRows();
+    if (series != null) {
+      _returnToSeries(series, browserOffset);
+      return;
+    }
     // A live channel started from a home row goes straight to the player, so
     // the card it was started from is what closing it lands on — the rows
     // were torn down for playback and have to be put back first.
@@ -2412,6 +2426,59 @@ class _HomeScreenState extends State<HomeScreen> {
       _afterFrame(() {
         if (mounted) _focusBrowser();
       });
+    });
+  }
+
+  /// An episode played to its end leaves the player on its own. The viewer
+  /// may well be reaching for Back as the credits end, so that press is
+  /// absorbed for longer than usual rather than leaving the series too.
+  void _onPlaybackCompleted() {
+    if (mounted && _selected != null && _selectedSeries != null) {
+      _closePlayer();
+      _closeGuard = _completedBackGuard;
+    }
+  }
+
+  /// Leaving an episode, however it was reached, always lands in the same
+  /// place: its series' episode list in the TV catalogue, on the episode to
+  /// watch next rather than the one just played — so finishing one, or
+  /// leaving it far enough in to count as watched, moves on a row.
+  void _returnToSeries(Channel series, double? browserOffset) {
+    final episodes = _episodes;
+    final inPlace =
+        _browserOpen &&
+        _detail == null &&
+        _kind == MediaKind.series &&
+        _series?.url == series.url &&
+        episodes != null;
+    if (!inPlace) {
+      // Details, the home rows or another catalogue were behind the player;
+      // they stand down for the series list, which lands on the episode to
+      // watch next by itself once it has loaded.
+      setState(() {
+        _detailStack.clear();
+        _detailFromBrowser = false;
+        _preview = null;
+        _openRequested = null;
+        _kind = MediaKind.series;
+        _group = _defaultGroup;
+        _browserOpen = true;
+        _closeSeries();
+        _endReorder();
+      });
+      unawaited(_loadSelectedGroup());
+      unawaited(_openSeries(series));
+      return;
+    }
+    // The return node would hold the focus on the episode just played.
+    setState(() {
+      _restoreEpisodeUrl = null;
+      _episodeReturnUrl = null;
+    });
+    _afterFrame(() {
+      if (!mounted) return;
+      _jumpTo(_browserScroll, browserOffset);
+      _revealResumeEpisode(series, widget.library.resumeIndex(episodes));
     });
   }
 
@@ -2837,7 +2904,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final closed = _playerClosedAt;
     if (_selected == null &&
         closed != null &&
-        DateTime.now().difference(closed) < _backGuard) {
+        DateTime.now().difference(closed) < _closeGuard) {
       // Still the press that left the player, not one meant for the browser.
       return;
     }
@@ -4472,9 +4539,11 @@ class _HomeScreenState extends State<HomeScreen> {
     // A catalogue often carries the same title several times over, one per
     // release. They all match the one trending entry, so only the newest —
     // the highest year in brackets — is kept. A copy naming no year loses to
-    // one that does, and two of those keep the provider's own order.
+    // one that does, and two of those keep the provider's own order. Cinema
+    // cams are never offered, so a film shows only once a proper copy is in.
     final best = <String, (int rank, int position, Channel channel)>{};
     for (final (position, channel) in channels.indexed) {
+      if (channel.isCinemaCam) continue;
       final title = normalizeMediaTitle(channel.name);
       final itemRank = rank[title];
       if (itemRank == null) continue;
@@ -5620,6 +5689,7 @@ class _HomeScreenState extends State<HomeScreen> {
               channel: channel,
               startAt: _resumeAt,
               onProgress: report,
+              onCompleted: _onPlaybackCompleted,
               retryToken: _retryToken,
               onErrorChanged: _onPlayerError,
               controller: _playbackController,
@@ -5636,6 +5706,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     channel: channel,
                     startAt: request.startAt,
                     onProgress: request.onProgress,
+                    onCompleted: request.onCompleted,
                     retryToken: request.retryToken,
                     onErrorChanged: request.onErrorChanged,
                     controller: request.controller,

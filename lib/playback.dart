@@ -210,6 +210,7 @@ class Playback extends StatefulWidget {
     this.startupGrace,
     this.startAt,
     this.onProgress,
+    this.onCompleted,
     this.retryToken = 0,
     this.onErrorChanged,
     this.controller,
@@ -243,6 +244,10 @@ class Playback extends StatefulWidget {
   /// Reports playback position periodically and once more on the way out, so
   /// the library knows how far through the viewer got.
   final void Function(Duration position, Duration duration)? onProgress;
+
+  /// Called once the stream has played through to its end, after the final
+  /// position has been reported.
+  final VoidCallback? onCompleted;
 
   @override
   // ignore: no_logic_in_create_state
@@ -387,8 +392,10 @@ class _AndroidPlaybackState extends State<Playback> {
         _markStarted();
         _setLoading(false);
         unawaited(_chooseAudioTrack());
-      case PlayerActivityState.paused:
       case PlayerActivityState.completed:
+        widget.controller?.update(isPlaying: false);
+        _finished();
+      case PlayerActivityState.paused:
       case PlayerActivityState.stopped:
         widget.controller?.update(isPlaying: false);
         if (_started) _recovery.stalled();
@@ -494,6 +501,18 @@ class _AndroidPlaybackState extends State<Playback> {
     if (_duration > Duration.zero && _position > Duration.zero) {
       widget.onProgress?.call(_position, _duration);
     }
+  }
+
+  /// The stream ran out. A live one has no end, so that is a stall to
+  /// recover from; anything else has been watched to the last frame.
+  void _finished() {
+    if (_duration <= Duration.zero) {
+      if (_started) _recovery.stalled();
+      return;
+    }
+    _position = _duration;
+    _publishProgress();
+    widget.onCompleted?.call();
   }
 
   Future<void> _togglePlayback() async {
@@ -861,6 +880,10 @@ class _PlaybackState extends State<Playback> {
         ),
       ),
       _player.stream.error.listen((_) => _reportError()),
+      _player.stream.completed.listen((completed) {
+        // A live stream's stall is already answered by the playing stream.
+        if (completed && _duration > Duration.zero) _finished();
+      }),
       _player.stream.position.listen((position) {
         if (position > Duration.zero) _markStarted();
         if (position != _position) {
@@ -982,6 +1005,18 @@ class _PlaybackState extends State<Playback> {
     if (_duration > Duration.zero && _position > Duration.zero) {
       widget.onProgress?.call(_position, _duration);
     }
+  }
+
+  /// The stream ran out. A live one has no end, so that is a stall to
+  /// recover from; anything else has been watched to the last frame.
+  void _finished() {
+    if (_duration <= Duration.zero) {
+      if (_started) _recovery.stalled();
+      return;
+    }
+    _position = _duration;
+    _publishProgress();
+    widget.onCompleted?.call();
   }
 
   Future<void> _togglePlayback() async {

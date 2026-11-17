@@ -492,6 +492,43 @@ void main() {
     expect(find.text('A Film'), findsNothing);
   });
 
+  testWidgets('trending passes over a cinema cam for a proper copy', (
+    tester,
+  ) async {
+    final store = await libraryWith();
+    // The cam is the newer listing, which would otherwise win.
+    for (final (name, group) in [
+      ('A Film (2025)', 'Drama'),
+      ('A Film (2026)', 'EN - Cinema Cams'),
+      ('Cam Only (2026)', 'EN - Cinema Cams'),
+    ]) {
+      await store.add(
+        Channel(
+          name: name,
+          url: 'https://example.com/movie/${name.hashCode}.mkv',
+          group: group,
+          kind: MediaKind.movie,
+        ),
+      );
+    }
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        trendingLoader: (_) async => const [
+          TmdbTrendingItem({'a film'}),
+          TmdbTrendingItem({'cam only'}),
+        ],
+      ),
+    );
+    await openBrowser(tester);
+    await tester.tap(find.text('Movies'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('A Film (2025)'), findsOneWidget);
+    expect(find.text('A Film (2026)'), findsNothing);
+    expect(find.text('Cam Only (2026)'), findsNothing);
+  });
+
   testWidgets('TMDB scores a film its provider left unrated', (tester) async {
     final store = await libraryWith();
     await store.add(

@@ -523,7 +523,21 @@ class Library extends ChangeNotifier {
   }
 
   SubtitlePreferences subtitlePreferencesFor(String mediaKey) =>
-      _subtitlePreferences[mediaKey] ?? const SubtitlePreferences();
+      _subtitlePreferences[mediaKey] ??
+      (_isSeries(mediaKey)
+          ? seriesSubtitleDefaults
+          : const SubtitlePreferences());
+
+  /// Where a series nobody has set subtitles for starts: smaller text, held
+  /// well toward the edge of the picture.
+  static const seriesSubtitleDefaults = SubtitlePreferences(
+    textScale: 0.8,
+    verticalPosition: 0.8,
+  );
+
+  bool _isSeries(String url) =>
+      _seriesEpisodes.containsKey(url) ||
+      _channelsOfKind(MediaKind.series).containsKey(url);
 
   Future<void> setSubtitlePreferences(
     String mediaKey,

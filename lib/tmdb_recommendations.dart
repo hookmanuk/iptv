@@ -239,7 +239,8 @@ class TmdbRecommendations extends ChangeNotifier {
   ) async {
     final catalogue = [
       for (final channel in library.channels)
-        if (channel.kind == scope.kind)
+        // A cinema cam is too poor a copy to recommend.
+        if (channel.kind == scope.kind && !channel.isCinemaCam)
           _CatalogueEntry(
             url: channel.url,
             name: channel.name,
