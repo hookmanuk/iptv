@@ -107,7 +107,7 @@ Each recommendation row shows its TMDB priority beneath the title. A title recom
 
 The Recommended view defaults to **Newest** and includes a sort selector for **Most recommended**, which puts repeated direct recommendations first before comparing their TMDB positions. The selected order is remembered across app exits.
 
-Recommended uses the same TMDB credential as Trending. Watched history remains entirely local and is not uploaded or synchronized with an external account.
+Recommended uses the same TMDB credential as Trending. TMDB is told nothing of what has been watched beyond the titles it is asked about; watch history is shared only with the app's own sync service, below.
 
 ## Movies and series
 
@@ -185,6 +185,20 @@ Only a real answer is remembered, so a retry never asks the provider twice while
 The control bar says what happened, beside the title: `50fps · 50Hz` when the display was moved to match, `50fps` when the rate was known but the display had no mode for it, `≈50fps · 50Hz` when the rate was assumed rather than read, and nothing at all when the rate could not be worked out.
 
 This needs Android 6 or newer, and a display that reports more than one mode. Where either is missing, nothing happens and playback is unaffected. On Fire TV, leave the system's **Display > Match original frame rate** setting on.
+
+## Sync
+
+Watch progress and favourites follow an Xtream login to every device signed in with it. The user is the Xtream username, and the service checks the Xtream password: it registers the password the first time a username signs in, keeping only a salted hash of it, and turns away anything else after that. Each device signs in once and keeps a token for 90 days. When the provider's password changes, the first device signed in with the new one passes it on with the token it already holds. M3U playlists have no user, and are never synced.
+
+Every item is its own record — a film's progress, an episode's, a starred channel — and the newest change to each wins. So two devices with different histories end up with both, rather than one replacing the other; only a change to the same item competes. Clearing progress or unstarring a channel is carried as a deletion, and reaches the other devices the same way. Favourites keep their order by number rather than by place: moving a channel gives it a number between its new neighbours, so two devices reordering different channels both keep their moves. A device's first sync sends everything it already holds.
+
+Nothing waits on the service. Changes are kept on the device and sent half a minute after the last one, when the player closes, when the app goes into the background, and every ten minutes while it is open; what other devices changed is fetched at the same times. A change made offline is kept and sent once the service can be reached. **Settings** shows when this device last synced, or what stopped it, with **Sync now**.
+
+Records name streams by the provider's own ids — `movie:202`, `live:101` — never by URL, since a stream URL carries the server and the password. Each record also carries what follows the password in its path, so another device can rebuild the URL for its own login, even for an episode of a series it has never opened.
+
+Each login keeps its own history on a shared device, too: signing in with a different Xtream username switches to that user's progress, favourites and settings, and signing back in brings the first one's back. What a device recorded before users existed belongs to the first Xtream login it sees. The card size, refresh rates, category choices and caches belong to the device and its screen, and are shared.
+
+The service is an Azure Static Web App with Cosmos DB behind it, on free tiers only; see [backend/README.md](backend/README.md) and [docs/user-sync-spec.md](docs/user-sync-spec.md). `test/sync_test.dart` runs the client against a fake of the service's rules, and `backend/api` has the service's own tests. **The client has not been run against the live service by the automated tests**; the service itself was checked end to end when it was deployed.
 
 ## Versioning and updates
 

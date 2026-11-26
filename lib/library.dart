@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -59,6 +60,18 @@ class WatchProgress {
       at: at == null ? null : DateTime.fromMillisecondsSinceEpoch(at),
     );
   }
+}
+
+/// Told of each change to what is synced between a viewer's devices, as it
+/// is made here. Changes that arrive from another device come in through
+/// [Library.applySyncedProgress] and [Library.applySyncedFavorites] instead,
+/// and are not told back.
+abstract interface class SyncedChanges {
+  /// [progress] is null where it was cleared.
+  void progressChanged(String url, WatchProgress? progress, DateTime at);
+
+  /// [position] orders the favourites; null where [url] was unstarred.
+  void favoriteChanged(String url, double? position, DateTime at);
 }
 
 class Library extends ChangeNotifier {
@@ -226,6 +239,15 @@ class Library extends ChangeNotifier {
     recommendationSort = read(_recommendationSortKey) == 'mostRecommended'
         ? 'mostRecommended'
         : 'newest';
+    _favoritePositions.clear();
+    final savedPositions = read(_favoritePositionsKey);
+    if (savedPositions != null) {
+      final json = jsonDecode(savedPositions) as Map<String, dynamic>;
+      for (final entry in json.entries) {
+        final position = (entry.value as num?)?.toDouble();
+        if (position != null) _favoritePositions[entry.key] = position;
+      }
+    }
     final savedFavorites = read(_favoritesKey);
     _setFavorites(
       savedFavorites == null
@@ -386,11 +408,17 @@ class Library extends ChangeNotifier {
   static const _progressKey = 'progress.v1';
   static const _seriesKey = 'series.v1';
 
+  /// Where each favourite sits, as a number rather than an index: moving one
+  /// gives it a number between its new neighbours' and changes nothing else,
+  /// so two devices reordering different channels both keep their moves.
+  static const _favoritePositionsKey = 'favorites.positions.v1';
+
   /// What is kept per user rather than per device: what they watched, starred
   /// and chose. The catalogue, the artwork, the TMDB caches, refresh rates and
   /// card sizes belong to the device and its screen, and stay shared.
   static const _userKeys = [
     _favoritesKey,
+    _favoritePositionsKey,
     _recentLiveKey,
     _subtitlePreferencesKey,
     _progressKey,
@@ -416,6 +444,14 @@ class Library extends ChangeNotifier {
   String _userPrefix = '';
   static String _prefixFor(String username) => 'u.$username.';
   String _userKey(String key) => '$_userPrefix$key';
+
+  /// [key] as kept for [username], for state that belongs to a user but not
+  /// to the library, such as what has been synced of theirs.
+  static String userKey(String username, String key) =>
+      '${_prefixFor(username)}$key';
+
+  /// Told of each change worth carrying to the viewer's other devices.
+  SyncedChanges? syncedChanges;
 
   final SharedPreferences preferences;
   final CatalogueStore? _catalogueStore;
@@ -897,9 +933,15 @@ class Library extends ChangeNotifier {
     final at = clock();
     for (final url in urls) {
       final duration = _progress[url]?.duration ?? const Duration(seconds: 1);
+      final progress = WatchProgress(
+        position: duration,
+        duration: duration,
+        at: at,
+      );
       _progress
         ..remove(url)
-        ..[url] = WatchProgress(position: duration, duration: duration, at: at);
+        ..[url] = progress;
+      syncedChanges?.progressChanged(url, progress, at);
     }
     while (_progress.length > _maxProgressEntries) {
       _progress.remove(_progress.keys.first);
@@ -1163,8 +1205,12 @@ class Library extends ChangeNotifier {
     final episodes = _seriesEpisodes[seriesUrl];
     if (episodes == null) return Future.value();
     var cleared = false;
+    final at = clock();
     for (final url in episodes) {
-      if (_progress.remove(url) != null) cleared = true;
+      if (_progress.remove(url) != null) {
+        cleared = true;
+        syncedChanges?.progressChanged(url, null, at);
+      }
     }
     if (!cleared) return Future.value();
     notifyListeners();
@@ -1173,8 +1219,56 @@ class Library extends ChangeNotifier {
 
   Future<void> markUnwatched(String url) {
     if (_progress.remove(url) == null) return Future.value();
+    syncedChanges?.progressChanged(url, null, clock());
     notifyListeners();
     return _saveProgress();
+  }
+
+  /// Everything recorded of how far through each item the viewer got, for a
+  /// device's first sync.
+  Map<String, WatchProgress> get allProgress => UnmodifiableMapView(_progress);
+
+  /// Takes what another device recorded, wherever it is newer than what was
+  /// recorded here: a progress sets it, and null clears it.
+  Future<void> applySyncedProgress(
+    Map<String, (WatchProgress?, DateTime)> changes,
+  ) {
+    var changed = false;
+    for (final MapEntry(key: url, value: (progress, at)) in changes.entries) {
+      final local = _progress[url];
+      // Progress saved before it was stamped is older than anything stamped.
+      if (local != null && !at.isAfter(local.at ?? DateTime(0))) continue;
+      if (progress == null) {
+        if (_progress.remove(url) != null) changed = true;
+      } else {
+        _progress[url] = progress;
+        changed = true;
+      }
+    }
+    if (!changed) return Future.value();
+    _orderProgressByTime();
+    while (_progress.length > _maxProgressEntries) {
+      _progress.remove(_progress.keys.first);
+    }
+    _visibleKindChannels.clear();
+    notifyListeners();
+    return _saveProgress();
+  }
+
+  /// Puts [_progress] back in the order things were watched in, which is what
+  /// In Progress and the recommendations read it in. A watch from another
+  /// device lands wherever its time puts it, not at the end as though it had
+  /// just happened. Unstamped progress keeps its place at the front.
+  void _orderProgressByTime() {
+    final ordered = _progress.entries.indexed.toList()
+      ..sort((left, right) {
+        final byTime = (left.$2.value.at?.millisecondsSinceEpoch ?? 0)
+            .compareTo(right.$2.value.at?.millisecondsSinceEpoch ?? 0);
+        return byTime != 0 ? byTime : left.$1.compareTo(right.$1);
+      });
+    _progress
+      ..clear()
+      ..addEntries([for (final (_, entry) in ordered) entry]);
   }
 
   /// [notify] is left off for the steady stream of position updates during
@@ -1189,6 +1283,7 @@ class Library extends ChangeNotifier {
     _progress
       ..remove(url)
       ..[url] = progress;
+    syncedChanges?.progressChanged(url, progress, progress.at ?? clock());
     while (_progress.length > _maxProgressEntries) {
       _progress.remove(_progress.keys.first);
     }
@@ -1382,6 +1477,73 @@ class Library extends ChangeNotifier {
     for (final url in urls) {
       if (_favoriteUrls.add(url)) favorites.add(url);
     }
+    _placeFavorites();
+  }
+
+  final Map<String, double> _favoritePositions = {};
+
+  /// Where each favourite sits, for carrying the order to other devices.
+  Map<String, double> get favoritePositions =>
+      UnmodifiableMapView(_favoritePositions);
+
+  /// Keeps every favourite's position in step with the list's own order,
+  /// numbering them afresh where any is missing or out of order — which is
+  /// only ever a list saved before positions existed. Equal positions are in
+  /// step: two devices each starring a channel at the end give both the same
+  /// one, and their keys decide between them.
+  void _placeFavorites() {
+    double? previous;
+    for (final url in favorites) {
+      final position = _favoritePositions[url];
+      if (position == null || (previous != null && position < previous)) {
+        _favoritePositions
+          ..clear()
+          ..addEntries([
+            for (final (index, url) in favorites.indexed)
+              MapEntry(url, index + 1.0),
+          ]);
+        return;
+      }
+      previous = position;
+    }
+    _favoritePositions.removeWhere((url, _) => !_favoriteUrls.contains(url));
+  }
+
+  /// A position between [previous] and [next], either of which may be absent
+  /// at the ends of the list.
+  static double _positionBetween(double? previous, double? next) =>
+      switch ((previous, next)) {
+        (null, null) => 1,
+        (null, final next?) => next - 1,
+        (final previous?, null) => previous + 1,
+        (final previous?, final next?) => (previous + next) / 2,
+      };
+
+  /// Takes favourites starred, unstarred or moved on another device: a
+  /// position stars or moves [url], and null unstars it.
+  Future<void> applySyncedFavorites(Map<String, double?> changes) {
+    if (changes.isEmpty) return Future.value();
+    for (final MapEntry(key: url, value: position) in changes.entries) {
+      if (position == null) {
+        _favoritePositions.remove(url);
+      } else {
+        _favoritePositions[url] = position;
+      }
+    }
+    final starred = {
+      for (final url in favorites)
+        if (!changes.containsKey(url) || changes[url] != null) url,
+      for (final MapEntry(key: url, value: position) in changes.entries)
+        if (position != null) url,
+    }.toList();
+    starred.sort((left, right) {
+      final byPosition = _favoritePositions[left]!.compareTo(
+        _favoritePositions[right]!,
+      );
+      return byPosition != 0 ? byPosition : left.compareTo(right);
+    });
+    _setFavorites(starred);
+    return _saveFavorites();
   }
 
   /// Replaces the library. Passing [account] records the Xtream login it came
@@ -1426,11 +1588,21 @@ class Library extends ChangeNotifier {
 
   Future<void> toggleFavorite(Channel channel) {
     if (!canFavorite(channel)) return Future.value();
-    if (_favoriteUrls.remove(channel.url)) {
-      favorites.remove(channel.url);
+    final url = channel.url;
+    final at = clock();
+    if (_favoriteUrls.remove(url)) {
+      favorites.remove(url);
+      _favoritePositions.remove(url);
+      syncedChanges?.favoriteChanged(url, null, at);
     } else {
-      _favoriteUrls.add(channel.url);
-      favorites.add(channel.url);
+      final position = _positionBetween(
+        favorites.isEmpty ? null : _favoritePositions[favorites.last],
+        null,
+      );
+      _favoriteUrls.add(url);
+      favorites.add(url);
+      _favoritePositions[url] = position;
+      syncedChanges?.favoriteChanged(url, position, at);
     }
     _favoriteChannels = null;
     return _saveFavorites();
@@ -1446,6 +1618,14 @@ class Library extends ChangeNotifier {
     if (from < 0 || to < 0 || from == to) return Future.value();
     favorites.removeAt(from);
     favorites.insert(to, url);
+    // Only the one that moved changes: it takes a place between its new
+    // neighbours, and everything else keeps its own.
+    final position = _positionBetween(
+      to > 0 ? _favoritePositions[favorites[to - 1]] : null,
+      to + 1 < favorites.length ? _favoritePositions[favorites[to + 1]] : null,
+    );
+    _favoritePositions[url] = position;
+    syncedChanges?.favoriteChanged(url, position, clock());
     _favoriteChannels = null;
     return _saveFavorites();
   }
@@ -1454,10 +1634,13 @@ class Library extends ChangeNotifier {
   /// done repeatedly on a remote, and neither touches the channel list.
   Future<void> _saveFavorites({bool notify = true}) {
     final key = _userKey(_favoritesKey);
+    final positionsKey = _userKey(_favoritePositionsKey);
     final payload = jsonEncode(favorites);
+    final positions = jsonEncode(_favoritePositions);
     if (notify) notifyListeners();
     final operation = _pendingFavorites.then((_) async {
-      if (!await preferences.setString(key, payload)) {
+      if (!await preferences.setString(key, payload) ||
+          !await preferences.setString(positionsKey, positions)) {
         throw StateError('Could not save your favourites.');
       }
     });

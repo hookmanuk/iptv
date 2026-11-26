@@ -1,5 +1,5 @@
 {
-    "version": "1.1.27",
-    "build": 99,
-    "notes": "Catch Up: replay recent programmes from channels your provider archives."
+    "version": "1.1.28",
+    "build": 100,
+    "notes": "Sync: progress and favourites now follow your Xtream login to every device signed in with it. Each login on a shared device keeps its own history."
 }

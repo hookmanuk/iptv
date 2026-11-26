@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'card_font_size.dart';
 import 'library.dart';
+import 'sync.dart';
 import 'system_channel.dart';
 
 /// Where release builds are published. The package is published zipped: an
@@ -63,10 +64,15 @@ class SettingsScreen extends StatefulWidget {
     this.downloader,
     this.installer,
     this.checker,
+    this.sync,
   });
 
   /// Holds the viewer's preferences as well as the playlist.
   final Library library;
+
+  /// Shown, and offered to run, only for an Xtream login: a playlist has no
+  /// user to sync for.
+  final LibrarySync? sync;
   final UpdateDownloader? downloader;
   final Future<InstallOutcome> Function(String path)? installer;
   final ReleaseChecker? checker;
@@ -490,6 +496,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                 key: const Key('app-version'),
                 style: const TextStyle(color: Colors.white70),
               ),
+              if (widget.sync case final sync? when sync.available) ...[
+                const Divider(height: 24),
+                _SyncStatus(sync: sync, user: widget.library.account!.username),
+              ],
               SwitchListTile(
                 key: const Key('show-episode-plots'),
                 contentPadding: EdgeInsets.zero,
@@ -712,3 +722,72 @@ class _SettingsScreenState extends State<SettingsScreen>
 String _formatRate(double rate) => rate == rate.roundToDouble()
     ? rate.round().toString()
     : rate.toStringAsFixed(2);
+
+/// Whether this login's progress and favourites are reaching its other
+/// devices, and a way to send them now rather than waiting.
+class _SyncStatus extends StatelessWidget {
+  const _SyncStatus({required this.sync, required this.user});
+
+  final LibrarySync sync;
+  final String user;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: sync,
+    builder: (context, _) {
+      final problem = sync.problem;
+      final last = sync.lastSynced;
+      final status = sync.syncing
+          ? 'Syncing...'
+          : problem ??
+                (last == null ? 'Not synced yet' : 'Synced ${_ago(last)}');
+      return Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Sync',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Progress and favourites follow $user to every device '
+                  'signed in with it.',
+                  style: const TextStyle(color: Colors.white70, height: 1.4),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  status,
+                  key: const Key('sync-status'),
+                  style: TextStyle(
+                    color: problem != null && !sync.syncing
+                        ? Theme.of(context).colorScheme.error
+                        : Colors.white70,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          TextButton(
+            key: const Key('sync-now'),
+            onPressed: sync.syncing ? null : () => unawaited(sync.syncNow()),
+            child: const Text('Sync now'),
+          ),
+        ],
+      );
+    },
+  );
+
+  static String _ago(DateTime at) {
+    final elapsed = DateTime.now().difference(at);
+    if (elapsed.inMinutes < 1) return 'just now';
+    if (elapsed.inMinutes == 1) return 'a minute ago';
+    if (elapsed.inHours < 1) return '${elapsed.inMinutes} minutes ago';
+    final hour = at.hour.toString().padLeft(2, '0');
+    final minute = at.minute.toString().padLeft(2, '0');
+    return 'at $hour:$minute';
+  }
+}

@@ -23,6 +23,7 @@ import 'refresh_progress.dart';
 import 'refresh_progress_dialog.dart';
 import 'settings_screen.dart';
 import 'subtitle_preferences.dart';
+import 'sync.dart';
 import 'system_channel.dart';
 import 'tmdb_api.dart';
 import 'tmdb_details.dart';
@@ -323,14 +324,17 @@ class _Startup extends StatefulWidget {
 }
 
 class _StartupState extends State<_Startup> {
-  late final Future<(Library, TmdbCredentials)> _ready = _load();
+  late final Future<(Library, TmdbCredentials, LibrarySync)> _ready = _load();
 
-  Future<(Library, TmdbCredentials)> _load() async {
+  Future<(Library, TmdbCredentials, LibrarySync)> _load() async {
     final credentials = _loadTmdbCredentials();
     final preferences = await SharedPreferences.getInstance();
     final store = CatalogueStore(await getApplicationSupportDirectory());
     final library = await Library.load(preferences, catalogueStore: store);
-    return (library, await credentials);
+    // Lives as long as the app: it is what carries progress and favourites
+    // to the viewer's other devices, and back.
+    final sync = LibrarySync(library, api: SyncApi(http.Client()))..start();
+    return (library, await credentials, sync);
   }
 
   @override
@@ -339,7 +343,11 @@ class _StartupState extends State<_Startup> {
     builder: (context, snapshot) {
       final ready = snapshot.data;
       if (ready != null) {
-        return IptvApp(library: ready.$1, tmdbCredentials: ready.$2);
+        return IptvApp(
+          library: ready.$1,
+          tmdbCredentials: ready.$2,
+          sync: ready.$3,
+        );
       }
       return MaterialApp(
         debugShowCheckedModeBanner: false,
@@ -454,9 +462,14 @@ class IptvApp extends StatelessWidget {
     this.updateDownloader,
     this.updateInstaller,
     this.releaseChecker,
+    this.sync,
   });
   final Library library;
   final XtreamLoader? xtreamLoader;
+
+  /// Carries progress and favourites between the viewer's devices. Null in
+  /// tests that have nothing to sync with.
+  final LibrarySync? sync;
 
   /// Re-reads the catalogue with the stored login. Left null outside tests,
   /// where the real provider request is used.
@@ -517,6 +530,7 @@ class IptvApp extends StatelessWidget {
     ),
     home: HomeScreen(
       library: library,
+      sync: sync,
       xtreamLoader: xtreamLoader,
       catalogueRefresher: catalogueRefresher,
       seriesLoader: seriesLoader,
@@ -553,9 +567,14 @@ class HomeScreen extends StatefulWidget {
     this.updateDownloader,
     this.updateInstaller,
     this.releaseChecker,
+    this.sync,
   });
   final Library library;
   final XtreamLoader? xtreamLoader;
+
+  /// Carries progress and favourites between the viewer's devices. Null in
+  /// tests that have nothing to sync with.
+  final LibrarySync? sync;
 
   /// Re-reads the catalogue with the stored login. Left null outside tests,
   /// where the real provider request is used.
@@ -2357,6 +2376,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _closePlayer() {
+    unawaited(widget.sync?.syncNow());
     _scrubTo = null;
     _scrubCommitTimer?.cancel();
     _scrubCommitTimer = null;
@@ -3501,6 +3521,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             context: context,
                             builder: (_) => SettingsScreen(
                               library: library,
+                              sync: widget.sync,
                               downloader: widget.updateDownloader,
                               installer: widget.updateInstaller,
                               checker: widget.releaseChecker,

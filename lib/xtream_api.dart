@@ -297,6 +297,25 @@ double? providerFrameRate(Object? info) {
   return null;
 }
 
+/// Where [account]'s streams in [folder] are played from: the server root,
+/// then `<folder>/<username>/<password>/`. A stream's URL is this followed by
+/// its file. Synced records are turned back into URLs by the same rule, so
+/// they match the catalogue's to the character.
+String xtreamStreamRoot(XtreamAccount account, String folder, {Uri? base}) {
+  final root = base ?? account.base;
+  return root
+      .replace(
+        pathSegments: [
+          ...root.pathSegments.where((part) => part.isNotEmpty),
+          folder,
+          account.username,
+          account.password,
+          '',
+        ],
+      )
+      .toString();
+}
+
 /// Accept a server root or an API URL, without retaining pasted query secrets.
 Uri xtreamServerUri(String value) {
   final uri = networkUri(value);
@@ -367,20 +386,10 @@ class XtreamApi {
 
   String _streamUrl(XtreamAccount account, String folder, String file) {
     final key = (account.server, account.username, account.password, folder);
-    final root = _streamRoots.putIfAbsent(key, () {
-      final base = _base(account);
-      return base
-          .replace(
-            pathSegments: [
-              ..._prefix(base),
-              folder,
-              account.username,
-              account.password,
-              '',
-            ],
-          )
-          .toString();
-    });
+    final root = _streamRoots.putIfAbsent(
+      key,
+      () => xtreamStreamRoot(account, folder, base: _base(account)),
+    );
     // IDs and extensions are validated before reaching here. Encode the server
     // path and credentials once per section, instead of once per channel.
     return '$root$file';
