@@ -18,6 +18,7 @@ import 'library.dart';
 import 'media_card.dart';
 import 'media_info_dialog.dart';
 import 'playback.dart';
+import 'preferences_backup.dart';
 import 'remote_search_field.dart';
 import 'refresh_progress.dart';
 import 'refresh_progress_dialog.dart';
@@ -329,7 +330,15 @@ class _StartupState extends State<_Startup> {
   Future<(Library, TmdbCredentials, LibrarySync)> _load() async {
     final credentials = _loadTmdbCredentials();
     final preferences = await SharedPreferences.getInstance();
-    final store = CatalogueStore(await getApplicationSupportDirectory());
+    final support = await getApplicationSupportDirectory();
+    // Before anything is moved under a user or synced, so that what the
+    // device held before this version is always there to go back to.
+    try {
+      await backUpPreferencesOnce(preferences, support);
+    } catch (_) {
+      // The move and the sync are safe without it; it is a second line.
+    }
+    final store = CatalogueStore(support);
     final library = await Library.load(preferences, catalogueStore: store);
     // Lives as long as the app: it is what carries progress and favourites
     // to the viewer's other devices, and back.

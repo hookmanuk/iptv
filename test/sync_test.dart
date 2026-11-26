@@ -17,6 +17,12 @@ class FakeSyncServer {
   final records = <String, Map<String, Map<String, dynamic>>>{};
   final calls = <String>[];
   bool offline = false;
+
+  /// Record ids the service refuses, as it would one breaking its rules.
+  final refused = <String>{};
+
+  /// The longest request body received, against the service's 4 MB limit.
+  var largestBody = 0;
   var _clock = 1000;
   var _tokens = 0;
   final _tokenUsers = <String, String>{};
@@ -34,6 +40,7 @@ class FakeSyncServer {
     final path = request.url.path.replaceFirst('/api/', '');
     calls.add('${request.method} $path');
     if (offline) throw http.ClientException('offline');
+    if (request.body.length > largestBody) largestBody = request.body.length;
     final body = request.body.isEmpty ? null : jsonDecode(request.body);
     String? user() => _tokenUsers[request.headers['x-sync-token']];
     switch ((request.method, path)) {
@@ -51,6 +58,11 @@ class FakeSyncServer {
         final name = user();
         if (name == null) return _json(401, {});
         final stored = records[name] ??= {};
+        if ((body['changes'] as List).any(
+          (change) => refused.contains(change['id']),
+        )) {
+          return _json(400, {'error': 'Not a record id for its type'});
+        }
         for (final change in body['changes'] as List) {
           final id = change['id'] as String;
           final current = stored[id];
@@ -397,6 +409,28 @@ void main() {
     )..start(watchLifecycle: false);
     await sync.settle();
     expect(server.of('alice'), contains('progress:movie:202'));
+  });
+
+  test('a change the service refuses does not hold back the rest', () async {
+    await setUp0();
+    server.refused.add('progress:movie:202');
+    await library.recordProgress(film.url, minute * 10, hour);
+    for (final channel in [news, sport, drama]) {
+      await library.toggleFavorite(channel);
+    }
+    await sync.syncNow();
+    expect(sync.problem, isNull);
+    expect(server.of('alice').keys, {
+      'favorite:live:101',
+      'favorite:live:102',
+      'favorite:live:103',
+    });
+    // Dropped, not retried for ever.
+    server.calls.clear();
+    await sync.syncNow();
+    expect(server.calls, isNot(contains('POST sync')));
+    // And still recorded here.
+    expect(library.progressFor(film.url)!.position, minute * 10);
   });
 
   test('signs in once, and again only when turned down', () async {

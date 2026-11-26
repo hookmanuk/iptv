@@ -289,6 +289,12 @@ class Library extends ChangeNotifier {
           ? const []
           : (jsonDecode(savedRecentLive) as List).cast<String>(),
     );
+    // Channels viewed before times were kept count as older than any that
+    // were, and keep their order among themselves, so merging another
+    // device's list cannot shuffle them.
+    for (final (index, url) in _recentLive.indexed) {
+      _recentLiveAt.putIfAbsent(url, () => _recentLive.length - index);
+    }
     _subtitlePreferences.clear();
     final savedSubtitles = read(_subtitlePreferencesKey);
     if (savedSubtitles != null) {
@@ -673,8 +679,8 @@ class Library extends ChangeNotifier {
 
   /// Both caches are capped so a long-running library cannot grow without
   /// bound; the least recently touched entries go first.
-  static const _maxProgressEntries = 20000;
-  static const _maxSeriesRemembered = 200;
+  static const maxProgressEntries = 20000;
+  static const maxSeriesRemembered = 200;
 
   /// How many live channels the Recently Viewed category holds.
   static const maxRecentLive = 20;
@@ -699,7 +705,7 @@ class Library extends ChangeNotifier {
     if (refreshRate != null) _displayRates[url] = refreshRate;
     // Re-inserting keeps the map ordered by how recently each was chosen, so
     // the oldest are the ones dropped.
-    while (_displayRates.length > _maxProgressEntries) {
+    while (_displayRates.length > maxProgressEntries) {
       _displayRates.remove(_displayRates.keys.first);
     }
     notifyListeners();
@@ -995,7 +1001,7 @@ class Library extends ChangeNotifier {
         ..[url] = progress;
       syncedChanges?.progressChanged(url, progress, at);
     }
-    while (_progress.length > _maxProgressEntries) {
+    while (_progress.length > maxProgressEntries) {
       _progress.remove(_progress.keys.first);
     }
     notifyListeners();
@@ -1061,7 +1067,12 @@ class Library extends ChangeNotifier {
         for (final episode in _episodeChannels[seriesUrl] ?? const <Channel>[])
           episode.url: episode,
       };
-      if (_sameEpisodes(_seriesEpisodes[seriesUrl], episodes)) continue;
+      // Nothing new in it: an older list, from a device that last listed the
+      // series before episodes were added, must not shorten this one.
+      if (known.isNotEmpty &&
+          episodes.every((episode) => known.containsKey(episode.url))) {
+        continue;
+      }
       _rememberSeriesEpisodes(seriesUrl, [
         for (final episode in episodes) known[episode.url] ?? episode,
       ]);
@@ -1077,7 +1088,7 @@ class Library extends ChangeNotifier {
     _seriesEpisodes
       ..remove(seriesUrl)
       ..[seriesUrl] = [for (final episode in episodes) episode.url];
-    while (_seriesEpisodes.length > _maxSeriesRemembered) {
+    while (_seriesEpisodes.length > maxSeriesRemembered) {
       final removed = _seriesEpisodes.keys.first;
       _seriesEpisodes.remove(removed);
       _episodeChannels.remove(removed);
@@ -1352,7 +1363,7 @@ class Library extends ChangeNotifier {
     }
     if (!changed) return Future.value();
     _orderProgressByTime();
-    while (_progress.length > _maxProgressEntries) {
+    while (_progress.length > maxProgressEntries) {
       _progress.remove(_progress.keys.first);
     }
     _visibleKindChannels.clear();
@@ -1389,7 +1400,7 @@ class Library extends ChangeNotifier {
       ..remove(url)
       ..[url] = progress;
     syncedChanges?.progressChanged(url, progress, progress.at ?? clock());
-    while (_progress.length > _maxProgressEntries) {
+    while (_progress.length > maxProgressEntries) {
       _progress.remove(_progress.keys.first);
     }
     _visibleKindChannels.clear();

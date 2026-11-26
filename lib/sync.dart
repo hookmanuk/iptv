@@ -74,13 +74,21 @@ class SyncRecord {
 }
 
 class SyncException implements Exception {
-  const SyncException(this.message, {this.unauthorised = false});
+  const SyncException(
+    this.message, {
+    this.unauthorised = false,
+    this.rejected = false,
+  });
 
   /// Fit to show the viewer.
   final String message;
 
   /// The token or the password was turned down.
   final bool unauthorised;
+
+  /// The service would not take what was sent, and never will: sending the
+  /// same again cannot help.
+  final bool rejected;
 
   @override
   String toString() => message;
@@ -201,6 +209,12 @@ class SyncApi {
     }
     if (response.statusCode == 429) {
       throw const SyncException('Too many sign-in attempts. Try again later.');
+    }
+    if (response.statusCode == 400 || response.statusCode == 413) {
+      throw SyncException(
+        'The sync service turned down a change.',
+        rejected: true,
+      );
     }
     if (response.statusCode != 200) {
       throw SyncException('The sync service answered ${response.statusCode}.');
@@ -380,6 +394,14 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   static int _stamp(DateTime? at) =>
       math.max(at?.millisecondsSinceEpoch ?? 1, 1);
 
+  /// Progress saved before it was stamped goes as older than anything that
+  /// was, but ranked among itself by how far through it got. Two devices
+  /// that both hold unstamped progress of one item keep the further of the
+  /// two, so nothing watched on either becomes unwatched by syncing.
+  static int _legacyStamp(WatchProgress progress) =>
+      1 + (progress.fraction * _legacySpan).round();
+  static const _legacySpan = 1000000;
+
   static SyncRecord _progressRecord(
     PortableStream stream,
     WatchProgress? progress,
@@ -387,7 +409,9 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   ) => SyncRecord(
     id: 'progress:${stream.key}',
     type: 'progress',
-    updatedAt: _stamp(at),
+    updatedAt: at == null && progress != null
+        ? _legacyStamp(progress)
+        : _stamp(at),
     deleted: progress == null,
     data: progress == null
         ? null
@@ -778,8 +802,7 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
       final sending = batch;
       batch = [];
       size = 0;
-      await api.push(token, sending);
-      _check(user);
+      await _pushAccepted(token, user, sending);
       sent?.call(sending);
     }
 
@@ -793,6 +816,28 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
       size += length;
     }
     await flush();
+  }
+
+  /// Pushes [records], leaving out any the service turns down. One record it
+  /// will never take must not hold every other change back for good, so a
+  /// refused push is split in two and each half tried again, until what is
+  /// left is that one record, which is dropped.
+  Future<void> _pushAccepted(
+    String token,
+    String user,
+    List<SyncRecord> records,
+  ) async {
+    try {
+      await api.push(token, records);
+    } on SyncException catch (error) {
+      if (!error.rejected) rethrow;
+      _check(user);
+      if (records.length == 1) return;
+      final half = records.length ~/ 2;
+      await _pushAccepted(token, user, records.sublist(0, half));
+      await _pushAccepted(token, user, records.sublist(half));
+    }
+    _check(user);
   }
 
   Future<void> _pull(String token, XtreamAccount account) async {
@@ -814,23 +859,49 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   }
 
   Future<void> _apply(List<SyncRecord> records, XtreamAccount account) async {
-    Map<String, String>? localUrls;
-    // A cleared record arrives without its data, so its URL is found among
-    // what is recorded here; only something recorded here can be cleared.
-    String? localUrl(String key) {
-      var urls = localUrls;
-      if (urls == null) {
-        urls = localUrls = {};
-        for (final url in [
-          ...library.allProgress.keys,
-          ...library.favorites,
-          for (final (url, _) in library.recentLiveViews) url,
-        ]) {
+    // Whatever is already recorded here keeps its own URL. One recorded
+    // under an older server address or password would otherwise come back
+    // as a second copy of itself, beside the original, rather than as the
+    // same item. A cleared record arrives without its data, and is found
+    // here too: only something recorded here can be cleared.
+    //
+    // Each kind of record is matched against what is recorded of that kind,
+    // since one stream can be recorded under one address for its progress
+    // and another for its subtitles.
+    Iterable<String> episodeUrls() => [
+      for (final episodes in library.allSeriesEpisodes.values)
+        for (final episode in episodes) episode.url,
+    ];
+    final sources = <String, Iterable<String> Function()>{
+      // An episode's progress matches the episode lists, where it has none.
+      'progress': () => [...episodeUrls(), ...library.allProgress.keys],
+      'favorite': () => library.favorites,
+      'episodes': () => library.allSeriesEpisodes.keys,
+      'episode': () => [...library.allProgress.keys, ...episodeUrls()],
+      'recentLive': () => [for (final (url, _) in library.recentLiveViews) url],
+      'dismissed': () => library.notInterested,
+      'subtitles': () => library.allSubtitlePreferences.keys,
+    };
+    final indexes = <String, Map<String, String>>{};
+    String? localUrl(String type, String key) {
+      final source = sources[type];
+      if (source == null) return null;
+      return indexes.putIfAbsent(type, () {
+        // Later sources win, so each kind's own records come last.
+        final urls = <String, String>{};
+        for (final url in source()) {
           final local = portableKey(url, account.username);
           if (local != null) urls[local] = url;
         }
-      }
-      return urls[key];
+        return urls;
+      })[key];
+    }
+
+    /// An episode's [url], built for this device's login, or the URL this
+    /// device already lists or has progress for the same episode under.
+    String resolve(String url) {
+      final key = portableKey(url, account.username);
+      return (key == null ? null : localUrl('episode', key)) ?? url;
     }
 
     final progress = <String, (WatchProgress?, DateTime)>{};
@@ -850,6 +921,8 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
       final key = record.key;
       final at = DateTime.fromMillisecondsSinceEpoch(record.updatedAt);
       String? url() {
+        final local = localUrl(record.type, key);
+        if (local != null) return local;
         final file = record.data?['file'];
         final folder = PortableStream.folderFor(key);
         return file is String && _safeFile.hasMatch(file) && folder != null
@@ -858,7 +931,7 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
                 folder: folder,
                 file: file,
               ).urlFor(account)
-            : localUrl(key);
+            : null;
       }
 
       switch (record.type) {
@@ -875,6 +948,15 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
             if (record.deleted) {
               progress[url] = (null, at);
             } else if (_readProgress(record.data, at) case final value?) {
+              // Both unstamped: the further through wins, here as on the
+              // service, so a film watched here is never made unwatched.
+              final local = library.progressFor(url);
+              if (local != null &&
+                  local.at == null &&
+                  record.updatedAt <= 1 + _legacySpan &&
+                  local.fraction >= value.fraction) {
+                continue;
+              }
               progress[url] = (value, at);
             }
           }
@@ -888,7 +970,7 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
             }
           }
         case 'episodes':
-          if ((url(), _readEpisodes(record.data, account)) case (
+          if ((url(), _readEpisodes(record.data, account, resolve)) case (
             final url?,
             final list?,
           )) {
@@ -941,6 +1023,7 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   static List<Channel>? _readEpisodes(
     Map<String, dynamic>? data,
     XtreamAccount account,
+    String Function(String url) resolve,
   ) {
     final listed = data?['episodes'];
     if (listed is! List) return null;
@@ -959,7 +1042,7 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
       episodes.add(
         Channel(
           name: name,
-          url: '$root$file',
+          url: resolve('$root$file'),
           group: group is String ? group : 'Episodes',
           kind: MediaKind.movie,
           streamId: streamId is String ? streamId : null,

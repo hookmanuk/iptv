@@ -202,6 +202,16 @@ Records name streams by the provider's own ids — `movie:202`, `live:101` — n
 
 Each login keeps its own history on a shared device, too: signing in with a different Xtream username switches to that user's progress, favourites and settings, and signing back in brings the first one's back. What a device recorded before users existed belongs to the first Xtream login it sees. The card size, refresh rates, category choices and caches belong to the device and its screen, and are shared.
 
+**Upgrading keeps everything.** The first time a syncing version runs, before it moves anything under a user or syncs, it writes a copy of everything stored to `backups/preferences-before-sync.json` in the app's data folder (`%APPDATA%\com.iptvplayer\iptv` on Windows; the app's private storage on Android, which an update keeps and an uninstall clears). The copy is written once and never replaced, and `restorePreferences` in `lib/preferences_backup.dart` puts it back. Moving the history under the user writes it out again from memory, and drops the old keys only once that has landed, so an upgrade cut off part-way finishes on the next start. Three rules keep the first sync of two devices from losing anything either had:
+
+- **Progress from before it was stamped** goes as older than anything that was, but the further through wins between two devices, so a film watched on one is never made unwatched by the other.
+- **A record that matches something already recorded on a device** — the same film, recorded under an older server address or password — keeps that device's own entry rather than arriving as a second copy beside it.
+- **An episode list with nothing new in it** never shortens a device's own.
+
+A record the service will not take is left out rather than holding back everything after it. `test/upgrade_safety_test.dart` runs all of this over what 1.1.27 leaves behind, on one device and on two, and over a history as large as the app keeps: 20,000 progress entries and 200 series of episodes.
+
+The one limit is the app's own: a device keeps at most 20,000 progress entries, so two devices whose histories together come to more keep the newest 20,000. The service keeps every one.
+
 The service is an Azure Static Web App with Cosmos DB behind it, on free tiers only; see [backend/README.md](backend/README.md) and [docs/user-sync-spec.md](docs/user-sync-spec.md). `test/sync_test.dart` runs the client against a fake of the service's rules, and `backend/api` has the service's own tests. **The automated tests never reach the live service.** Progress and favourites were checked against it by hand, as two devices, when they were added; the Settings row and the syncs on going into and coming back from the background must be checked on a device.
 
 ## Versioning and updates
