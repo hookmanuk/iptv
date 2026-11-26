@@ -124,6 +124,7 @@ class Library extends ChangeNotifier {
     Map<String, dynamic>? restoredCatalogue,
     CatalogueStore? catalogueStore,
   }) : _catalogueStore = catalogueStore {
+    List<String>? catalogueFavorites;
     try {
       for (final kind in MediaKind.values) {
         final savedCategory = preferences.getStringList(
@@ -139,13 +140,6 @@ class Library extends ChangeNotifier {
               .where((size) => size.name == savedFontSize)
               .firstOrNull ??
           CardFontSize.medium;
-      browserOnStart = preferences.getBool(_browserOnStartKey) ?? true;
-      showEpisodePlots = preferences.getBool(_showEpisodePlotsKey) ?? false;
-      hideWatchedSeries = preferences.getBool(_hideWatchedSeriesKey) ?? false;
-      recommendationSort =
-          preferences.getString(_recommendationSortKey) == 'mostRecommended'
-          ? 'mostRecommended'
-          : 'newest';
       final rate = preferences.getDouble(_appRefreshRateKey);
       // A rate of zero, or one the display no longer offers, simply means the
       // system's own choice — which is what leaving it alone does.
@@ -156,7 +150,7 @@ class Library extends ChangeNotifier {
         channels = json['channels'] as List<Channel>;
         // Favourites are stored in display order. Older releases wrote an
         // unordered set to the same field, so any order is acceptable input.
-        _setFavorites((json['favorites'] as List).cast<String>());
+        catalogueFavorites = (json['favorites'] as List).cast<String>();
         sourceName = json['sourceName'] as String? ?? 'My playlist';
         final refreshed = (json['lastRefresh'] as num?)?.toInt();
         // A library stored before refreshing existed has no stamp, and so is
@@ -164,16 +158,6 @@ class Library extends ChangeNotifier {
         if (refreshed != null) {
           lastRefresh = DateTime.fromMillisecondsSinceEpoch(refreshed);
         }
-      }
-      // Favourites moved to a key of their own; the copy inside the library
-      // payload above is only a fallback for a library saved before that.
-      final savedFavorites = preferences.getString(_favoritesKey);
-      if (savedFavorites != null) {
-        _setFavorites((jsonDecode(savedFavorites) as List).cast<String>());
-      }
-      final savedRecentLive = preferences.getString(_recentLiveKey);
-      if (savedRecentLive != null) {
-        _setRecentLive((jsonDecode(savedRecentLive) as List).cast<String>());
       }
       final savedAccount = preferences.getString('xtream.account');
       if (savedAccount != null) {
@@ -187,45 +171,6 @@ class Library extends ChangeNotifier {
         for (final entry in json.entries) {
           final rate = (entry.value as num?)?.toDouble();
           if (rate != null && rate > 1) _displayRates[entry.key] = rate;
-        }
-      }
-      final savedSubtitles = preferences.getString(_subtitlePreferencesKey);
-      if (savedSubtitles != null) {
-        final json = jsonDecode(savedSubtitles) as Map<String, dynamic>;
-        for (final entry in json.entries) {
-          final setting = SubtitlePreferences.fromJson(entry.value);
-          if (setting != null) _subtitlePreferences[entry.key] = setting;
-        }
-      }
-      final savedProgress = preferences.getString('progress.v1');
-      if (savedProgress != null) {
-        final json = jsonDecode(savedProgress) as Map<String, dynamic>;
-        for (final entry in json.entries) {
-          final progress = WatchProgress.fromJson(entry.value);
-          if (progress != null) _progress[entry.key] = progress;
-        }
-      }
-      final savedSeries = preferences.getString('series.v1');
-      if (savedSeries != null) {
-        final json = jsonDecode(savedSeries) as Map<String, dynamic>;
-        for (final entry in json.entries) {
-          final episodes = entry.value;
-          if (episodes is List) {
-            _seriesEpisodes[entry.key] = episodes.cast<String>();
-          }
-        }
-      }
-      final savedNotInterested = preferences.getString(_notInterestedKey);
-      if (savedNotInterested != null) {
-        _notInterested.addAll(
-          (jsonDecode(savedNotInterested) as List).cast<String>(),
-        );
-      }
-      final savedUpcoming = preferences.getString(_upcomingKey);
-      if (savedUpcoming != null) {
-        final values = jsonDecode(savedUpcoming);
-        if (values is List) {
-          _upcoming.addAll(values.map(UpcomingItem.fromJson).nonNulls);
         }
       }
       final savedRecommendationCache = preferences.getString(
@@ -251,25 +196,163 @@ class Library extends ChangeNotifier {
           }
         }
       }
-      final savedEpisodeChannels = preferences.getString(_episodeChannelsKey);
-      if (savedEpisodeChannels != null) {
-        final json = jsonDecode(savedEpisodeChannels) as Map<String, dynamic>;
-        for (final entry in json.entries) {
-          final episodes = entry.value;
-          if (episodes is List) {
-            _episodeChannels[entry.key] = [
-              for (final value in episodes)
-                if (value is Map)
-                  Channel.fromJson(Map<String, dynamic>.from(value)),
-            ];
-          }
-        }
+      _legacyAdopted = preferences.getBool(_legacyAdoptedKey) ?? false;
+      final user = account?.username;
+      // What was recorded before there were users is read from the shared
+      // keys and then handed to this login; see [_adoptLegacyData].
+      if (user != null && _legacyAdopted) _userPrefix = _prefixFor(user);
+      _loadUserState(fallbackFavorites: catalogueFavorites);
+      if (user != null && !_legacyAdopted) {
+        _pendingAdoption = _adoptLegacyData(user).catchError((Object _) {});
       }
     } catch (_) {
       loadError =
           'The saved playlist could not be restored. Please import it again.';
     }
   }
+
+  /// Reads everything kept per user from the current user's keys, replacing
+  /// whatever the previous user left in memory.
+  ///
+  /// [fallbackFavorites] are the favourites that a library saved before they
+  /// had a key of their own carries inside the catalogue payload.
+  void _loadUserState({List<String>? fallbackFavorites}) {
+    String? read(String key) => preferences.getString(_userKey(key));
+    browserOnStart = preferences.getBool(_userKey(_browserOnStartKey)) ?? true;
+    showEpisodePlots =
+        preferences.getBool(_userKey(_showEpisodePlotsKey)) ?? false;
+    hideWatchedSeries =
+        preferences.getBool(_userKey(_hideWatchedSeriesKey)) ?? false;
+    recommendationSort = read(_recommendationSortKey) == 'mostRecommended'
+        ? 'mostRecommended'
+        : 'newest';
+    final savedFavorites = read(_favoritesKey);
+    _setFavorites(
+      savedFavorites == null
+          ? fallbackFavorites ?? const []
+          : (jsonDecode(savedFavorites) as List).cast<String>(),
+    );
+    final savedRecentLive = read(_recentLiveKey);
+    _setRecentLive(
+      savedRecentLive == null
+          ? const []
+          : (jsonDecode(savedRecentLive) as List).cast<String>(),
+    );
+    _subtitlePreferences.clear();
+    final savedSubtitles = read(_subtitlePreferencesKey);
+    if (savedSubtitles != null) {
+      final json = jsonDecode(savedSubtitles) as Map<String, dynamic>;
+      for (final entry in json.entries) {
+        final setting = SubtitlePreferences.fromJson(entry.value);
+        if (setting != null) _subtitlePreferences[entry.key] = setting;
+      }
+    }
+    _progress.clear();
+    final savedProgress = read(_progressKey);
+    if (savedProgress != null) {
+      final json = jsonDecode(savedProgress) as Map<String, dynamic>;
+      for (final entry in json.entries) {
+        final progress = WatchProgress.fromJson(entry.value);
+        if (progress != null) _progress[entry.key] = progress;
+      }
+    }
+    _seriesEpisodes.clear();
+    final savedSeries = read(_seriesKey);
+    if (savedSeries != null) {
+      final json = jsonDecode(savedSeries) as Map<String, dynamic>;
+      for (final entry in json.entries) {
+        final episodes = entry.value;
+        if (episodes is List) {
+          _seriesEpisodes[entry.key] = episodes.cast<String>();
+        }
+      }
+    }
+    _notInterested.clear();
+    final savedNotInterested = read(_notInterestedKey);
+    if (savedNotInterested != null) {
+      _notInterested.addAll(
+        (jsonDecode(savedNotInterested) as List).cast<String>(),
+      );
+    }
+    _upcoming.clear();
+    final savedUpcoming = read(_upcomingKey);
+    if (savedUpcoming != null) {
+      final values = jsonDecode(savedUpcoming);
+      if (values is List) {
+        _upcoming.addAll(values.map(UpcomingItem.fromJson).nonNulls);
+      }
+    }
+    _episodeChannels.clear();
+    final savedEpisodeChannels = read(_episodeChannelsKey);
+    if (savedEpisodeChannels != null) {
+      final json = jsonDecode(savedEpisodeChannels) as Map<String, dynamic>;
+      for (final entry in json.entries) {
+        final episodes = entry.value;
+        if (episodes is List) {
+          _episodeChannels[entry.key] = [
+            for (final value in episodes)
+              if (value is Map)
+                Channel.fromJson(Map<String, dynamic>.from(value)),
+          ];
+        }
+      }
+    }
+    _visibleKindChannels.clear();
+  }
+
+  /// Makes [username] the current user, or nobody for an M3U or direct-stream
+  /// library, and loads what is kept for them.
+  Future<void> _useUser(String? username) {
+    if (username != null && !_legacyAdopted) {
+      final adoption = _adoptLegacyData(username);
+      _pendingAdoption = adoption.catchError((Object _) {});
+      return adoption;
+    }
+    _userPrefix = username == null ? '' : _prefixFor(username);
+    try {
+      _loadUserState();
+    } catch (error) {
+      return Future.error(error);
+    }
+    return Future.value();
+  }
+
+  /// Hands what was recorded before there were users to [username], the first
+  /// Xtream login this device sees. It is all in memory already, so it is
+  /// written again under that user's keys, and only once those writes have
+  /// landed is it dropped from the shared ones.
+  ///
+  /// Writing from memory, rather than copying stored values across, keeps any
+  /// save still on its way to a shared key: each save queues behind the one
+  /// before it, so a shared key is only removed after it has landed.
+  Future<void> _adoptLegacyData(String username) async {
+    _legacyAdopted = true;
+    _userPrefix = _prefixFor(username);
+    await Future.wait([
+      _saveFavorites(notify: false),
+      _saveRecentLive(),
+      _saveSubtitlePreferences(),
+      _saveProgress(),
+      _saveSeriesEpisodes(),
+      _saveEpisodeChannels(),
+      _saveNotInterested(),
+      _saveUpcoming(),
+      _saveUserSettings(),
+    ]);
+    // Marked before the shared keys go, so that being cut off between the
+    // two leaves stray copies behind rather than an empty user to adopt them.
+    if (!await preferences.setBool(_legacyAdoptedKey, true)) {
+      throw StateError('Could not finish moving your history.');
+    }
+    for (final key in _userKeys) {
+      await preferences.remove(key);
+    }
+  }
+
+  /// Settles once the history recorded before there were users has been
+  /// written under the first user's keys.
+  @visibleForTesting
+  Future<void> get legacyAdoption => _pendingAdoption;
 
   /// Favourites are written under their own key as well as inside the library
   /// payload. Reordering them must not re-encode and rewrite a catalogue of
@@ -300,6 +383,39 @@ class Library extends ChangeNotifier {
   /// Subtitle choices and presentation, keyed by a series URL (or by the
   /// media URL for something that is not an episode).
   static const _subtitlePreferencesKey = 'subtitles.v1';
+  static const _progressKey = 'progress.v1';
+  static const _seriesKey = 'series.v1';
+
+  /// What is kept per user rather than per device: what they watched, starred
+  /// and chose. The catalogue, the artwork, the TMDB caches, refresh rates and
+  /// card sizes belong to the device and its screen, and stay shared.
+  static const _userKeys = [
+    _favoritesKey,
+    _recentLiveKey,
+    _subtitlePreferencesKey,
+    _progressKey,
+    _seriesKey,
+    _episodeChannelsKey,
+    _notInterestedKey,
+    _upcomingKey,
+    _browserOnStartKey,
+    _showEpisodePlotsKey,
+    _hideWatchedSeriesKey,
+    _recommendationSortKey,
+  ];
+
+  /// Set once what was recorded before there were users has been handed to
+  /// the first Xtream login, so that no later login inherits it too.
+  static const _legacyAdoptedKey = 'users.legacyAdopted.v1';
+  bool _legacyAdopted = false;
+  Future<void> _pendingAdoption = Future.value();
+
+  /// Each Xtream username keeps its own copy of [_userKeys], so two logins on
+  /// one television each see their own history. M3U and direct-stream
+  /// libraries have no user, and use the keys unprefixed.
+  String _userPrefix = '';
+  static String _prefixFor(String username) => 'u.$username.';
+  String _userKey(String key) => '$_userPrefix$key';
 
   final SharedPreferences preferences;
   final CatalogueStore? _catalogueStore;
@@ -545,12 +661,17 @@ class Library extends ChangeNotifier {
   ) {
     _subtitlePreferences[mediaKey] = value;
     notifyListeners();
+    return _saveSubtitlePreferences();
+  }
+
+  Future<void> _saveSubtitlePreferences() {
+    final key = _userKey(_subtitlePreferencesKey);
     final payload = jsonEncode({
       for (final entry in _subtitlePreferences.entries)
         entry.key: entry.value.toJson(),
     });
     final operation = _pendingSubtitlePreferences.then((_) async {
-      if (!await preferences.setString(_subtitlePreferencesKey, payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save subtitle settings.');
       }
     });
@@ -871,9 +992,14 @@ class Library extends ChangeNotifier {
   Future<void> markNotInterested(String url) {
     if (!_notInterested.add(url)) return Future.value();
     notifyListeners();
+    return _saveNotInterested();
+  }
+
+  Future<void> _saveNotInterested() {
+    final key = _userKey(_notInterestedKey);
     final payload = jsonEncode(_notInterested.toList());
     final operation = _pendingNotInterested.then((_) async {
-      if (!await preferences.setString(_notInterestedKey, payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save your recommendation preferences.');
       }
     });
@@ -983,9 +1109,10 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _saveSeriesEpisodes() {
+    final key = _userKey(_seriesKey);
     final payload = jsonEncode(_seriesEpisodes);
     final operation = _pendingSeries.then((_) async {
-      if (!await preferences.setString('series.v1', payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save series episodes.');
       }
     });
@@ -994,6 +1121,7 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _saveEpisodeChannels() {
+    final key = _userKey(_episodeChannelsKey);
     // Lists are replaced, never mutated, so a shallow snapshot owns this save.
     final snapshot = Map<String, List<Channel>>.of(_episodeChannels);
     final count = snapshot.values.fold(
@@ -1004,7 +1132,7 @@ class Library extends ChangeNotifier {
       final payload = count < 500
           ? _encodeEpisodeChannels(snapshot)
           : await compute(_encodeEpisodeChannels, snapshot);
-      if (!await preferences.setString(_episodeChannelsKey, payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save series episode details.');
       }
     });
@@ -1074,11 +1202,12 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _saveProgress() {
+    final key = _userKey(_progressKey);
     final payload = jsonEncode({
       for (final entry in _progress.entries) entry.key: entry.value.toJson(),
     });
     final operation = _pendingProgress.then((_) async {
-      if (!await preferences.setString('progress.v1', payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save watch progress.');
       }
     });
@@ -1115,7 +1244,7 @@ class Library extends ChangeNotifier {
     if (browserOnStart == value) return;
     browserOnStart = value;
     notifyListeners();
-    if (!await preferences.setBool(_browserOnStartKey, value)) {
+    if (!await preferences.setBool(_userKey(_browserOnStartKey), value)) {
       throw StateError('Could not save your settings.');
     }
   }
@@ -1124,7 +1253,7 @@ class Library extends ChangeNotifier {
     if (showEpisodePlots == value) return;
     showEpisodePlots = value;
     notifyListeners();
-    if (!await preferences.setBool(_showEpisodePlotsKey, value)) {
+    if (!await preferences.setBool(_userKey(_showEpisodePlotsKey), value)) {
       throw StateError('Could not save your settings.');
     }
   }
@@ -1133,7 +1262,7 @@ class Library extends ChangeNotifier {
     if (hideWatchedSeries == value) return;
     hideWatchedSeries = value;
     notifyListeners();
-    if (!await preferences.setBool(_hideWatchedSeriesKey, value)) {
+    if (!await preferences.setBool(_userKey(_hideWatchedSeriesKey), value)) {
       throw StateError('Could not save your settings.');
     }
   }
@@ -1145,8 +1274,24 @@ class Library extends ChangeNotifier {
     if (recommendationSort == value) return;
     recommendationSort = value;
     notifyListeners();
-    if (!await preferences.setString(_recommendationSortKey, value)) {
+    if (!await preferences.setString(_userKey(_recommendationSortKey), value)) {
       throw StateError('Could not save the recommendation sort order.');
+    }
+  }
+
+  /// Writes every per-user setting at once, for handing them to a user.
+  Future<void> _saveUserSettings() async {
+    final stored = await Future.wait([
+      preferences.setBool(_userKey(_browserOnStartKey), browserOnStart),
+      preferences.setBool(_userKey(_showEpisodePlotsKey), showEpisodePlots),
+      preferences.setBool(_userKey(_hideWatchedSeriesKey), hideWatchedSeries),
+      preferences.setString(
+        _userKey(_recommendationSortKey),
+        recommendationSort,
+      ),
+    ]);
+    if (stored.contains(false)) {
+      throw StateError('Could not save your settings.');
     }
   }
 
@@ -1169,9 +1314,10 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _saveUpcoming() {
+    final key = _userKey(_upcomingKey);
     final payload = jsonEncode([for (final item in _upcoming) item.toJson()]);
     final operation = _pendingUpcoming.then((_) async {
-      if (!await preferences.setString(_upcomingKey, payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save the upcoming list.');
       }
     });
@@ -1248,14 +1394,18 @@ class Library extends ChangeNotifier {
   }) {
     channels = imported;
     sourceName = name;
+    // A different login is a different viewer, with a history of their own.
+    // A refresh signs in as the same one, and keeps theirs where it is.
+    final switching = account?.username != this.account?.username;
     this.account = account;
+    final switched = switching ? _useUser(account?.username) : Future.value();
     // Importing is itself a read of the catalogue, so it starts the clock on
     // the next automatic one.
     lastRefresh = DateTime.now();
     _favoriteChannels = null;
     final kept = imported.map((channel) => channel.url).toSet();
     _setFavorites(favorites.where(kept.contains));
-    return _save();
+    return Future.wait([switched, _save()]);
   }
 
   Future<void> add(Channel channel) {
@@ -1303,10 +1453,11 @@ class Library extends ChangeNotifier {
   /// Writes only the favourites. Starring and reordering are the two things
   /// done repeatedly on a remote, and neither touches the channel list.
   Future<void> _saveFavorites({bool notify = true}) {
+    final key = _userKey(_favoritesKey);
     final payload = jsonEncode(favorites);
     if (notify) notifyListeners();
     final operation = _pendingFavorites.then((_) async {
-      if (!await preferences.setString(_favoritesKey, payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save your favourites.');
       }
     });
@@ -1371,6 +1522,7 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _saveRecentLive() {
+    final key = _userKey(_recentLiveKey);
     final payload = jsonEncode(_recentLive);
     // The catalogue browser caches its list against the revision, so the
     // Recently Viewed category has to count as a change to the library for
@@ -1378,7 +1530,7 @@ class Library extends ChangeNotifier {
     _revision++;
     notifyListeners();
     final operation = _pendingRecentLive.then((_) async {
-      if (!await preferences.setString(_recentLiveKey, payload)) {
+      if (!await preferences.setString(key, payload)) {
         throw StateError('Could not save your recently viewed channels.');
       }
     });

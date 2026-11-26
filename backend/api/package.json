@@ -1,0 +1,17 @@
+{
+  "name": "iptv-sync-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Per-user sync for the IPTV app. See docs/user-sync-spec.md.",
+  "main": "src/functions/*.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@azure/cosmos": "^4.2.0",
+    "@azure/functions": "^4.5.0"
+  }
+}
