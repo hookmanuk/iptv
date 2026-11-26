@@ -4,8 +4,11 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
+import 'channel.dart';
 import 'library.dart';
 import 'portable_key.dart';
+import 'subtitle_preferences.dart';
+import 'upcoming.dart';
 import 'xtream_api.dart';
 
 /// Carries a viewer's watch progress and favourites between the devices
@@ -216,7 +219,7 @@ class SyncApi {
 /// keys, since none of it is history to hand to anyone.
 const _tokenKey = 'sync.token.v1';
 const _cursorKey = 'sync.cursor.v1';
-const _seededKey = 'sync.seeded.v1';
+const _seededKey = 'sync.seeded.v2';
 const _outboxKey = 'sync.outbox.v1';
 
 /// What follows the password in a synced record's path. It is pasted onto a
@@ -309,35 +312,82 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   }
 
   @override
-  void progressChanged(String url, WatchProgress? progress, DateTime at) {
-    final account = library.account;
-    final stream = account == null
-        ? null
-        : portableStream(url, account.username);
-    if (account == null || stream == null) return;
-    _queue(account.username, _progressRecord(stream, progress, at));
+  void progressChanged(String url, WatchProgress? progress, DateTime at) =>
+      _queueFor(url, (stream) => _progressRecord(stream, progress, at));
+
+  @override
+  void favoriteChanged(String url, double? position, DateTime at) =>
+      _queueFor(url, (stream) => _favoriteRecord(stream, position, at));
+
+  @override
+  void episodesChanged(String seriesUrl, List<Channel> episodes, DateTime at) {
+    final user = library.account?.username;
+    if (user == null) return;
+    _queueFor(
+      seriesUrl,
+      (stream) => _episodesRecord(stream, episodes, user, at),
+    );
   }
 
   @override
-  void favoriteChanged(String url, double? position, DateTime at) {
-    final account = library.account;
-    final stream = account == null
-        ? null
-        : portableStream(url, account.username);
-    if (account == null || stream == null) return;
-    _queue(account.username, _favoriteRecord(stream, position, at));
+  void recentLiveChanged(String url, DateTime at, {required bool cleared}) =>
+      _queueFor(
+        url,
+        (stream) => _recentLiveRecord(stream, at, cleared: cleared),
+      );
+
+  @override
+  void upcomingChanged(
+    UpcomingItem item,
+    DateTime at, {
+    required bool removed,
+  }) {
+    final user = library.account?.username;
+    if (user != null) _queue(user, _upcomingRecord(item, at, removed: removed));
   }
+
+  @override
+  void dismissedChanged(String url, DateTime at) =>
+      _queueFor(url, (stream) => _dismissedRecord(stream, at));
+
+  @override
+  void subtitlesChanged(
+    String mediaKey,
+    SubtitlePreferences value,
+    DateTime at,
+  ) => _queueFor(mediaKey, (stream) => _subtitlesRecord(stream, value, at));
+
+  @override
+  void settingChanged(String name, Object value, DateTime at) {
+    final user = library.account?.username;
+    if (user != null) _queue(user, _settingRecord(name, value, at));
+  }
+
+  /// Queues the record [build] makes of [url], a stream of the signed-in
+  /// account. Anything else has nothing to be named by on another device.
+  void _queueFor(String url, SyncRecord? Function(PortableStream) build) {
+    final user = library.account?.username;
+    if (user == null) return;
+    final stream = portableStream(url, user);
+    final record = stream == null ? null : build(stream);
+    if (record != null) _queue(user, record);
+  }
+
+  /// Never zero, which the service refuses. What was recorded before it was
+  /// stamped, or is only being sent because a device is syncing for the
+  /// first time, goes as older than anything else: a change made on purpose,
+  /// on any device, wins over it.
+  static int _stamp(DateTime? at) =>
+      math.max(at?.millisecondsSinceEpoch ?? 1, 1);
 
   static SyncRecord _progressRecord(
     PortableStream stream,
     WatchProgress? progress,
-    DateTime at,
+    DateTime? at,
   ) => SyncRecord(
     id: 'progress:${stream.key}',
     type: 'progress',
-    // Never zero, which the service refuses: progress saved before it was
-    // stamped goes as older than anything that was.
-    updatedAt: math.max(at.millisecondsSinceEpoch, 1),
+    updatedAt: _stamp(at),
     deleted: progress == null,
     data: progress == null
         ? null
@@ -351,16 +401,120 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   static SyncRecord _favoriteRecord(
     PortableStream stream,
     double? position,
-    DateTime at,
+    DateTime? at,
   ) => SyncRecord(
     id: 'favorite:${stream.key}',
     type: 'favorite',
-    updatedAt: at.millisecondsSinceEpoch,
+    updatedAt: _stamp(at),
     deleted: position == null,
     data: position == null ? null : {'position': position, 'file': stream.file},
   );
 
+  /// What another device needs of an episode to place its series in In
+  /// Progress and to pick the episode to watch next. Descriptions, cast and
+  /// artwork are left to the provider, which gives them as the series is
+  /// opened, and would make a long series too big to send.
+  static const _episodeFacts = [
+    'episode',
+    'season',
+    'episodeNumber',
+    'released',
+    'duration',
+    'fps',
+    'rating',
+  ];
+
+  static SyncRecord? _episodesRecord(
+    PortableStream series,
+    List<Channel> episodes,
+    String user,
+    DateTime? at,
+  ) {
+    final listed = <Map<String, dynamic>>[];
+    for (final episode in episodes) {
+      final stream = portableStream(episode.url, user);
+      // A list with an episode that cannot be named would arrive short.
+      if (stream == null) return null;
+      listed.add({
+        'name': episode.name,
+        'file': stream.file,
+        'group': episode.group,
+        'streamId': episode.streamId,
+        'metadata': {
+          for (final fact in _episodeFacts) fact: ?episode.metadata[fact],
+        },
+      });
+    }
+    return SyncRecord(
+      id: 'episodes:${series.key}',
+      type: 'episodes',
+      updatedAt: _stamp(at),
+      data: {'file': series.file, 'episodes': listed},
+    );
+  }
+
+  static SyncRecord _recentLiveRecord(
+    PortableStream stream,
+    DateTime? at, {
+    required bool cleared,
+  }) => SyncRecord(
+    id: 'recentLive:${stream.key}',
+    type: 'recentLive',
+    updatedAt: _stamp(at),
+    deleted: cleared,
+    data: cleared ? null : {'file': stream.file},
+  );
+
+  static SyncRecord _upcomingRecord(
+    UpcomingItem item,
+    DateTime? at, {
+    required bool removed,
+  }) => SyncRecord(
+    id: 'upcoming:${item.key}',
+    type: 'upcoming',
+    updatedAt: _stamp(at),
+    deleted: removed,
+    data: removed ? null : item.toJson(),
+  );
+
+  static SyncRecord _dismissedRecord(PortableStream stream, DateTime? at) =>
+      SyncRecord(
+        id: 'dismissed:${stream.key}',
+        type: 'dismissed',
+        updatedAt: _stamp(at),
+        data: {'file': stream.file},
+      );
+
+  static SyncRecord _subtitlesRecord(
+    PortableStream stream,
+    SubtitlePreferences value,
+    DateTime? at,
+  ) => SyncRecord(
+    id: 'subtitles:${stream.key}',
+    type: 'subtitles',
+    updatedAt: _stamp(at),
+    data: {...value.toJson(), 'file': stream.file},
+  );
+
+  static SyncRecord _settingRecord(String name, Object value, DateTime? at) =>
+      SyncRecord(
+        id: 'setting:$name',
+        type: 'setting',
+        updatedAt: _stamp(at),
+        data: {'value': value},
+      );
+
+  /// Well inside what the service stores of one record, so that one too big
+  /// to be taken never holds up the push it would be part of.
+  static const _maxRecordChars = 400 * 1024;
+
+  /// Well inside what the service takes in one request.
+  static const _maxBatchChars = 2 * 1024 * 1024;
+
+  static int _size(SyncRecord record) => jsonEncode(record.toJson()).length;
+
   void _queue(String user, SyncRecord record) {
+    if (_size(record) > _maxRecordChars) return;
     _useOutbox(user);
     _outbox[record.id] = record;
     _saveOutbox(user);
@@ -557,48 +711,88 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   /// devices used apart end up with both histories rather than one.
   Future<void> _seed(String token, XtreamAccount account) async {
     final user = account.username;
-    final now = clock();
-    final records = <SyncRecord>[
+    PortableStream? named(String url) => portableStream(url, user);
+    final records = <SyncRecord?>[
       for (final MapEntry(key: url, value: progress)
           in library.allProgress.entries)
-        if (portableStream(url, user) case final stream?)
-          _progressRecord(stream, progress, progress.at ?? DateTime(0)),
+        if (named(url) case final stream?)
+          _progressRecord(stream, progress, progress.at),
       for (final MapEntry(key: url, value: position)
           in library.favoritePositions.entries)
-        if (portableStream(url, user) case final stream?)
-          _favoriteRecord(stream, position, now),
+        if (named(url) case final stream?)
+          _favoriteRecord(stream, position, null),
+      for (final MapEntry(key: seriesUrl, value: episodes)
+          in library.allSeriesEpisodes.entries)
+        if (named(seriesUrl) case final stream?)
+          _episodesRecord(stream, episodes, user, null),
+      for (final (url, at) in library.recentLiveViews)
+        if (named(url) case final stream?)
+          _recentLiveRecord(stream, at, cleared: false),
+      for (final item in library.upcoming)
+        _upcomingRecord(item, null, removed: false),
+      for (final url in library.notInterested)
+        if (named(url) case final stream?) _dismissedRecord(stream, null),
+      for (final MapEntry(key: mediaKey, value: value)
+          in library.allSubtitlePreferences.entries)
+        if (named(mediaKey) case final stream?)
+          _subtitlesRecord(stream, value, null),
+      for (final MapEntry(key: name, value: value)
+          in library.chosenSettings.entries)
+        _settingRecord(name, value, null),
     ];
-    for (var start = 0; start < records.length; start += SyncApi.maxChanges) {
-      await api.push(
-        token,
-        records.sublist(
-          start,
-          math.min(start + SyncApi.maxChanges, records.length),
-        ),
-      );
-      _check(user);
-    }
+    await _send(token, user, [
+      for (final record in records)
+        if (record != null && _size(record) <= _maxRecordChars) record,
+    ]);
     await library.preferences.setBool(Library.userKey(user, _seededKey), true);
   }
 
-  Future<void> _push(String token, String user) async {
+  Future<void> _push(String token, String user) => _send(
+    token,
+    user,
     // What is waiting now; anything queued while this sends waits for the
     // next push rather than keeping this one going.
-    final waiting = _outbox.values.toList();
-    for (var start = 0; start < waiting.length; start += SyncApi.maxChanges) {
-      final batch = waiting.sublist(
-        start,
-        math.min(start + SyncApi.maxChanges, waiting.length),
-      );
-      await api.push(token, batch);
+    _outbox.values.toList(),
+    sent: (batch) {
       for (final record in batch) {
         // A newer change to the same record, made while this was sending,
         // stays to be sent.
         if (identical(_outbox[record.id], record)) _outbox.remove(record.id);
       }
       _saveOutbox(user);
+    },
+  );
+
+  /// Sends [records] in as few pushes as the service's limits allow, by
+  /// count and by size: a first sync's episode lists can be large.
+  Future<void> _send(
+    String token,
+    String user,
+    List<SyncRecord> records, {
+    void Function(List<SyncRecord> batch)? sent,
+  }) async {
+    var batch = <SyncRecord>[];
+    var size = 0;
+    Future<void> flush() async {
+      if (batch.isEmpty) return;
+      final sending = batch;
+      batch = [];
+      size = 0;
+      await api.push(token, sending);
       _check(user);
+      sent?.call(sending);
     }
+
+    for (final record in records) {
+      final length = _size(record);
+      if (batch.length >= SyncApi.maxChanges ||
+          (batch.isNotEmpty && size + length > _maxBatchChars)) {
+        await flush();
+      }
+      batch.add(record);
+      size += length;
+    }
+    await flush();
   }
 
   Future<void> _pull(String token, XtreamAccount account) async {
@@ -627,7 +821,11 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
       var urls = localUrls;
       if (urls == null) {
         urls = localUrls = {};
-        for (final url in [...library.allProgress.keys, ...library.favorites]) {
+        for (final url in [
+          ...library.allProgress.keys,
+          ...library.favorites,
+          for (final (url, _) in library.recentLiveViews) url,
+        ]) {
           final local = portableKey(url, account.username);
           if (local != null) urls[local] = url;
         }
@@ -637,36 +835,93 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
 
     final progress = <String, (WatchProgress?, DateTime)>{};
     final favorites = <String, double?>{};
+    final episodes = <String, List<Channel>>{};
+    final viewed = <String, DateTime>{};
+    final cleared = <String, DateTime>{};
+    final upcomingAdded = <UpcomingItem>[];
+    final upcomingRemoved = <String>{};
+    final dismissed = <String>[];
+    final subtitles = <String, SubtitlePreferences>{};
+    final settings = <String, Object?>{};
     for (final record in records) {
       // A change made here and not yet sent is newer than one being taken.
       final waiting = _outbox[record.id];
       if (waiting != null && waiting.updatedAt >= record.updatedAt) continue;
       final key = record.key;
-      final file = record.data?['file'];
-      final folder = PortableStream.folderFor(key);
-      final url = file is String && _safeFile.hasMatch(file) && folder != null
-          ? PortableStream(key: key, folder: folder, file: file).urlFor(account)
-          : localUrl(key);
-      if (url == null) continue;
       final at = DateTime.fromMillisecondsSinceEpoch(record.updatedAt);
+      String? url() {
+        final file = record.data?['file'];
+        final folder = PortableStream.folderFor(key);
+        return file is String && _safeFile.hasMatch(file) && folder != null
+            ? PortableStream(
+                key: key,
+                folder: folder,
+                file: file,
+              ).urlFor(account)
+            : localUrl(key);
+      }
+
       switch (record.type) {
-        case 'progress':
+        case 'upcoming':
           if (record.deleted) {
-            progress[url] = (null, at);
-          } else if (_readProgress(record.data, at) case final value?) {
-            progress[url] = (value, at);
+            upcomingRemoved.add(key);
+          } else if (UpcomingItem.fromJson(record.data) case final item?) {
+            upcomingAdded.add(item);
+          }
+        case 'setting':
+          if (!record.deleted) settings[key] = record.data?['value'];
+        case 'progress':
+          if (url() case final url?) {
+            if (record.deleted) {
+              progress[url] = (null, at);
+            } else if (_readProgress(record.data, at) case final value?) {
+              progress[url] = (value, at);
+            }
           }
         case 'favorite':
           final position = record.data?['position'];
-          if (record.deleted) {
-            favorites[url] = null;
-          } else if (position is num && position.isFinite) {
-            favorites[url] = position.toDouble();
+          if (url() case final url?) {
+            if (record.deleted) {
+              favorites[url] = null;
+            } else if (position is num && position.isFinite) {
+              favorites[url] = position.toDouble();
+            }
+          }
+        case 'episodes':
+          if ((url(), _readEpisodes(record.data, account)) case (
+            final url?,
+            final list?,
+          )) {
+            episodes[url] = list;
+          }
+        case 'recentLive':
+          if (url() case final url?) {
+            (record.deleted ? cleared : viewed)[url] = at;
+          }
+        case 'dismissed':
+          if (url() case final url? when !record.deleted) dismissed.add(url);
+        case 'subtitles':
+          if ((url(), SubtitlePreferences.fromJson(record.data)) case (
+            final url?,
+            final value?,
+          )) {
+            subtitles[url] = value;
           }
       }
     }
+    // Episodes first: In Progress needs a series' episodes to place the
+    // progress that arrives for them.
+    await library.applySyncedEpisodes(episodes);
     await library.applySyncedProgress(progress);
     await library.applySyncedFavorites(favorites);
+    await library.applySyncedRecentLive(viewed: viewed, cleared: cleared);
+    await library.applySyncedUpcoming(
+      added: upcomingAdded,
+      removed: upcomingRemoved,
+    );
+    await library.applySyncedDismissed(dismissed);
+    await library.applySyncedSubtitles(subtitles);
+    await library.applySyncedSettings(settings);
   }
 
   static WatchProgress? _readProgress(Map<String, dynamic>? data, DateTime at) {
@@ -678,6 +933,45 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
       duration: Duration(milliseconds: duration),
       at: at,
     );
+  }
+
+  /// A series' episodes as another device listed them, with their URLs
+  /// rebuilt for this device's login. Null where any of them is unreadable,
+  /// rather than a list with gaps in it.
+  static List<Channel>? _readEpisodes(
+    Map<String, dynamic>? data,
+    XtreamAccount account,
+  ) {
+    final listed = data?['episodes'];
+    if (listed is! List) return null;
+    final root = xtreamStreamRoot(account, 'series');
+    final episodes = <Channel>[];
+    for (final value in listed) {
+      if (value is! Map) return null;
+      final name = value['name'];
+      final file = value['file'];
+      if (name is! String || file is! String || !_safeFile.hasMatch(file)) {
+        return null;
+      }
+      final group = value['group'];
+      final streamId = value['streamId'];
+      final metadata = value['metadata'];
+      episodes.add(
+        Channel(
+          name: name,
+          url: '$root$file',
+          group: group is String ? group : 'Episodes',
+          kind: MediaKind.movie,
+          streamId: streamId is String ? streamId : null,
+          metadata: {
+            if (metadata is Map)
+              for (final MapEntry(:key, :value) in metadata.entries)
+                if (key is String && value is String) key: value,
+          },
+        ),
+      );
+    }
+    return episodes;
   }
 }
 

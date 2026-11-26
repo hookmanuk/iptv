@@ -72,6 +72,26 @@ abstract interface class SyncedChanges {
 
   /// [position] orders the favourites; null where [url] was unstarred.
   void favoriteChanged(String url, double? position, DateTime at);
+
+  /// A series' episodes, newly listed or with new ones in them.
+  void episodesChanged(String seriesUrl, List<Channel> episodes, DateTime at);
+
+  /// A live channel put on, or taken off the list when it was cleared.
+  void recentLiveChanged(String url, DateTime at, {required bool cleared});
+
+  void upcomingChanged(UpcomingItem item, DateTime at, {required bool removed});
+
+  /// A title dropped from the recommendations for good.
+  void dismissedChanged(String url, DateTime at);
+
+  void subtitlesChanged(
+    String mediaKey,
+    SubtitlePreferences value,
+    DateTime at,
+  );
+
+  /// One of [Library.syncedSettings], by name.
+  void settingChanged(String name, Object value, DateTime at);
 }
 
 class Library extends ChangeNotifier {
@@ -254,6 +274,15 @@ class Library extends ChangeNotifier {
           ? fallbackFavorites ?? const []
           : (jsonDecode(savedFavorites) as List).cast<String>(),
     );
+    _recentLiveAt.clear();
+    final savedRecentLiveAt = read(_recentLiveAtKey);
+    if (savedRecentLiveAt != null) {
+      final json = jsonDecode(savedRecentLiveAt) as Map<String, dynamic>;
+      for (final entry in json.entries) {
+        final at = (entry.value as num?)?.toInt();
+        if (at != null) _recentLiveAt[entry.key] = at;
+      }
+    }
     final savedRecentLive = read(_recentLiveKey);
     _setRecentLive(
       savedRecentLive == null
@@ -349,6 +378,11 @@ class Library extends ChangeNotifier {
   /// before it, so a shared key is only removed after it has landed.
   Future<void> _adoptLegacyData(String username) async {
     _legacyAdopted = true;
+    // Read from the shared keys before the prefix moves off them.
+    final chosen = [
+      for (final MapEntry(key: name, value: key) in _settingKeys.entries)
+        if (preferences.containsKey(key)) name,
+    ];
     _userPrefix = _prefixFor(username);
     await Future.wait([
       _saveFavorites(notify: false),
@@ -359,7 +393,7 @@ class Library extends ChangeNotifier {
       _saveEpisodeChannels(),
       _saveNotInterested(),
       _saveUpcoming(),
-      _saveUserSettings(),
+      _saveUserSettings(chosen),
     ]);
     // Marked before the shared keys go, so that being cut off between the
     // two leaves stray copies behind rather than an empty user to adopt them.
@@ -413,6 +447,10 @@ class Library extends ChangeNotifier {
   /// so two devices reordering different channels both keep their moves.
   static const _favoritePositionsKey = 'favorites.positions.v1';
 
+  /// When each recently viewed channel was put on, so two devices' lists can
+  /// be merged into one in the order they were watched in.
+  static const _recentLiveAtKey = 'recent.live.at.v1';
+
   /// What is kept per user rather than per device: what they watched, starred
   /// and chose. The catalogue, the artwork, the TMDB caches, refresh rates and
   /// card sizes belong to the device and its screen, and stay shared.
@@ -420,6 +458,7 @@ class Library extends ChangeNotifier {
     _favoritesKey,
     _favoritePositionsKey,
     _recentLiveKey,
+    _recentLiveAtKey,
     _subtitlePreferencesKey,
     _progressKey,
     _seriesKey,
@@ -696,6 +735,19 @@ class Library extends ChangeNotifier {
     SubtitlePreferences value,
   ) {
     _subtitlePreferences[mediaKey] = value;
+    syncedChanges?.subtitlesChanged(mediaKey, value, clock());
+    notifyListeners();
+    return _saveSubtitlePreferences();
+  }
+
+  /// Every subtitle choice made, by media key, for a first sync.
+  Map<String, SubtitlePreferences> get allSubtitlePreferences =>
+      UnmodifiableMapView(_subtitlePreferences);
+
+  /// Takes subtitle choices made on another device.
+  Future<void> applySyncedSubtitles(Map<String, SubtitlePreferences> values) {
+    if (values.isEmpty) return Future.value();
+    _subtitlePreferences.addAll(values);
     notifyListeners();
     return _saveSubtitlePreferences();
   }
@@ -973,11 +1025,51 @@ class Library extends ChangeNotifier {
   /// cache once for the whole refresh instead of twice for every series.
   Future<void> rememberManySeriesEpisodes(Map<String, List<Channel>> updates) {
     if (updates.isEmpty) return Future.value();
-    for (final entry in updates.entries) {
-      _rememberSeriesEpisodes(entry.key, entry.value);
+    final at = clock();
+    for (final MapEntry(key: seriesUrl, value: episodes) in updates.entries) {
+      // A daily refresh lists every series with progress again; only a list
+      // that is new, or has new episodes in it, is worth sending anywhere.
+      if (!_sameEpisodes(_seriesEpisodes[seriesUrl], episodes)) {
+        syncedChanges?.episodesChanged(seriesUrl, episodes, at);
+      }
+      _rememberSeriesEpisodes(seriesUrl, episodes);
     }
     _visibleKindChannels.clear();
     _revision++;
+    return Future.wait([_saveSeriesEpisodes(), _saveEpisodeChannels()]);
+  }
+
+  static bool _sameEpisodes(List<String>? known, List<Channel> episodes) {
+    if (known == null || known.length != episodes.length) return false;
+    for (var index = 0; index < known.length; index++) {
+      if (known[index] != episodes[index].url) return false;
+    }
+    return true;
+  }
+
+  /// Every series whose episodes have been listed, for a first sync.
+  Map<String, List<Channel>> get allSeriesEpisodes =>
+      UnmodifiableMapView(_episodeChannels);
+
+  /// Takes series' episode lists from another device. They come without the
+  /// descriptions and artwork the provider gave, which are fetched as the
+  /// series is opened; an episode already listed here keeps its own.
+  Future<void> applySyncedEpisodes(Map<String, List<Channel>> lists) {
+    var changed = false;
+    for (final MapEntry(key: seriesUrl, value: episodes) in lists.entries) {
+      final known = {
+        for (final episode in _episodeChannels[seriesUrl] ?? const <Channel>[])
+          episode.url: episode,
+      };
+      if (_sameEpisodes(_seriesEpisodes[seriesUrl], episodes)) continue;
+      _rememberSeriesEpisodes(seriesUrl, [
+        for (final episode in episodes) known[episode.url] ?? episode,
+      ]);
+      changed = true;
+    }
+    if (!changed) return Future.value();
+    _visibleKindChannels.clear();
+    notifyListeners();
     return Future.wait([_saveSeriesEpisodes(), _saveEpisodeChannels()]);
   }
 
@@ -1033,6 +1125,19 @@ class Library extends ChangeNotifier {
   /// Drops a title from the Recommended category for good.
   Future<void> markNotInterested(String url) {
     if (!_notInterested.add(url)) return Future.value();
+    syncedChanges?.dismissedChanged(url, clock());
+    notifyListeners();
+    return _saveNotInterested();
+  }
+
+  /// Every title dropped from the recommendations, for a first sync.
+  Set<String> get notInterested => UnmodifiableSetView(_notInterested);
+
+  /// Takes titles dropped from the recommendations on another device.
+  Future<void> applySyncedDismissed(Iterable<String> urls) {
+    final before = _notInterested.length;
+    _notInterested.addAll(urls);
+    if (_notInterested.length == before) return Future.value();
     notifyListeners();
     return _saveNotInterested();
   }
@@ -1335,9 +1440,56 @@ class Library extends ChangeNotifier {
     }
   }
 
+  /// The settings that follow a user between devices, by the name they are
+  /// synced under. The rest belong to the device and its screen.
+  static Iterable<String> get syncedSettings => _settingKeys.keys;
+
+  /// The synced settings this user has actually chosen, by name. One left at
+  /// its default is not sent: another device's choice should win over it.
+  Map<String, Object> get chosenSettings => {
+    for (final MapEntry(key: name, value: key) in _settingKeys.entries)
+      if (preferences.containsKey(_userKey(key)))
+        name: switch (name) {
+          'browserOnStart' => browserOnStart,
+          'showEpisodePlots' => showEpisodePlots,
+          'hideWatchedSeries' => hideWatchedSeries,
+          _ => recommendationSort,
+        },
+  };
+
+  /// Takes settings changed on another device, ignoring any this version
+  /// does not know or that arrive as the wrong type.
+  Future<void> applySyncedSettings(Map<String, Object?> values) async {
+    final changed = <String>[];
+    for (final MapEntry(key: name, value: value) in values.entries) {
+      switch ((name, value)) {
+        case ('browserOnStart', final bool value) when value != browserOnStart:
+          browserOnStart = value;
+        case ('showEpisodePlots', final bool value)
+            when value != showEpisodePlots:
+          showEpisodePlots = value;
+        case ('hideWatchedSeries', final bool value)
+            when value != hideWatchedSeries:
+          hideWatchedSeries = value;
+          _visibleKindChannels.clear();
+        case ('recommendationSort', final String value)
+            when value != recommendationSort &&
+                (value == 'newest' || value == 'mostRecommended'):
+          recommendationSort = value;
+        default:
+          continue;
+      }
+      changed.add(name);
+    }
+    if (changed.isEmpty) return;
+    notifyListeners();
+    await _saveUserSettings(changed);
+  }
+
   Future<void> setBrowserOnStart(bool value) async {
     if (browserOnStart == value) return;
     browserOnStart = value;
+    syncedChanges?.settingChanged('browserOnStart', value, clock());
     notifyListeners();
     if (!await preferences.setBool(_userKey(_browserOnStartKey), value)) {
       throw StateError('Could not save your settings.');
@@ -1347,6 +1499,7 @@ class Library extends ChangeNotifier {
   Future<void> setShowEpisodePlots(bool value) async {
     if (showEpisodePlots == value) return;
     showEpisodePlots = value;
+    syncedChanges?.settingChanged('showEpisodePlots', value, clock());
     notifyListeners();
     if (!await preferences.setBool(_userKey(_showEpisodePlotsKey), value)) {
       throw StateError('Could not save your settings.');
@@ -1356,6 +1509,7 @@ class Library extends ChangeNotifier {
   Future<void> setHideWatchedSeries(bool value) async {
     if (hideWatchedSeries == value) return;
     hideWatchedSeries = value;
+    syncedChanges?.settingChanged('hideWatchedSeries', value, clock());
     notifyListeners();
     if (!await preferences.setBool(_userKey(_hideWatchedSeriesKey), value)) {
       throw StateError('Could not save your settings.');
@@ -1368,22 +1522,45 @@ class Library extends ChangeNotifier {
     }
     if (recommendationSort == value) return;
     recommendationSort = value;
+    syncedChanges?.settingChanged('recommendationSort', value, clock());
     notifyListeners();
     if (!await preferences.setString(_userKey(_recommendationSortKey), value)) {
       throw StateError('Could not save the recommendation sort order.');
     }
   }
 
-  /// Writes every per-user setting at once, for handing them to a user.
-  Future<void> _saveUserSettings() async {
+  /// Each synced setting's own key, by the name it is synced under.
+  static const _settingKeys = {
+    'browserOnStart': _browserOnStartKey,
+    'showEpisodePlots': _showEpisodePlotsKey,
+    'hideWatchedSeries': _hideWatchedSeriesKey,
+    'recommendationSort': _recommendationSortKey,
+  };
+
+  /// Writes the settings [names]. Only those are written, so that a setting
+  /// left at its default stays unchosen, and another device's choice of it
+  /// still wins.
+  Future<void> _saveUserSettings(Iterable<String> names) async {
     final stored = await Future.wait([
-      preferences.setBool(_userKey(_browserOnStartKey), browserOnStart),
-      preferences.setBool(_userKey(_showEpisodePlotsKey), showEpisodePlots),
-      preferences.setBool(_userKey(_hideWatchedSeriesKey), hideWatchedSeries),
-      preferences.setString(
-        _userKey(_recommendationSortKey),
-        recommendationSort,
-      ),
+      for (final name in names)
+        switch (name) {
+          'browserOnStart' => preferences.setBool(
+            _userKey(_browserOnStartKey),
+            browserOnStart,
+          ),
+          'showEpisodePlots' => preferences.setBool(
+            _userKey(_showEpisodePlotsKey),
+            showEpisodePlots,
+          ),
+          'hideWatchedSeries' => preferences.setBool(
+            _userKey(_hideWatchedSeriesKey),
+            hideWatchedSeries,
+          ),
+          _ => preferences.setString(
+            _userKey(_recommendationSortKey),
+            recommendationSort,
+          ),
+        },
     ]);
     if (stored.contains(false)) {
       throw StateError('Could not save your settings.');
@@ -1396,6 +1573,7 @@ class Library extends ChangeNotifier {
   Future<void> addUpcoming(UpcomingItem item) async {
     if (hasUpcoming(item)) return;
     _upcoming.add(item);
+    syncedChanges?.upcomingChanged(item, clock(), removed: false);
     notifyListeners();
     return _saveUpcoming();
   }
@@ -1404,6 +1582,26 @@ class Library extends ChangeNotifier {
     final before = _upcoming.length;
     _upcoming.removeWhere((saved) => saved.key == item.key);
     if (_upcoming.length == before) return;
+    syncedChanges?.upcomingChanged(item, clock(), removed: true);
+    notifyListeners();
+    return _saveUpcoming();
+  }
+
+  /// Takes titles added to or removed from Upcoming on another device. Added
+  /// ones go at the end, in the order they arrive.
+  Future<void> applySyncedUpcoming({
+    List<UpcomingItem> added = const [],
+    Set<String> removed = const {},
+  }) {
+    final before = _upcoming.map((item) => item.key).toList();
+    _upcoming.removeWhere((item) => removed.contains(item.key));
+    for (final item in added) {
+      if (!hasUpcoming(item)) _upcoming.add(item);
+    }
+    final after = _upcoming.map((item) => item.key).toList();
+    if (before.length == after.length && before.every(after.contains)) {
+      return Future.value();
+    }
     notifyListeners();
     return _saveUpcoming();
   }
@@ -1675,8 +1873,13 @@ class Library extends ChangeNotifier {
     if (_recentLiveUrls.remove(channel.url)) _recentLive.remove(channel.url);
     _recentLive.insert(0, channel.url);
     _recentLiveUrls.add(channel.url);
+    final at = clock();
+    _recentLiveAt[channel.url] = at.millisecondsSinceEpoch;
+    syncedChanges?.recentLiveChanged(channel.url, at, cleared: false);
     while (_recentLive.length > maxRecentLive) {
-      _recentLiveUrls.remove(_recentLive.removeLast());
+      final dropped = _recentLive.removeLast();
+      _recentLiveUrls.remove(dropped);
+      _recentLiveAt.remove(dropped);
     }
     _recentLiveChannels = null;
     return _saveRecentLive();
@@ -1685,9 +1888,61 @@ class Library extends ChangeNotifier {
   /// Forgets every recently viewed channel.
   Future<void> clearRecentlyViewedLive() {
     if (_recentLive.isEmpty) return Future.value();
+    final at = clock();
+    for (final url in _recentLive) {
+      syncedChanges?.recentLiveChanged(url, at, cleared: true);
+    }
     _recentLive.clear();
     _recentLiveUrls.clear();
+    _recentLiveAt.clear();
     _recentLiveChannels = null;
+    return _saveRecentLive();
+  }
+
+  /// When each recently viewed channel was put on, in milliseconds. Absent for
+  /// one viewed before this was recorded.
+  final Map<String, int> _recentLiveAt = {};
+
+  /// The recently viewed channels, newest first, with when each was put on.
+  List<(String, DateTime?)> get recentLiveViews => [
+    for (final url in _recentLive)
+      (
+        url,
+        _recentLiveAt[url] == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(_recentLiveAt[url]!),
+      ),
+  ];
+
+  /// Merges another device's recently viewed channels into these, in the
+  /// order they were watched in across both. A clear removes only what was
+  /// put on before it.
+  Future<void> applySyncedRecentLive({
+    Map<String, DateTime> viewed = const {},
+    Map<String, DateTime> cleared = const {},
+  }) {
+    if (viewed.isEmpty && cleared.isEmpty) return Future.value();
+    final urls = List.of(_recentLive);
+    for (final MapEntry(key: url, value: at) in cleared.entries) {
+      if ((_recentLiveAt[url] ?? 0) < at.millisecondsSinceEpoch) {
+        urls.remove(url);
+        _recentLiveAt.remove(url);
+      }
+    }
+    for (final MapEntry(key: url, value: at) in viewed.entries) {
+      final ms = at.millisecondsSinceEpoch;
+      if ((_recentLiveAt[url] ?? 0) >= ms) continue;
+      _recentLiveAt[url] = ms;
+      if (!urls.contains(url)) urls.add(url);
+    }
+    final ordered = urls.indexed.toList()
+      ..sort((left, right) {
+        final byTime = (_recentLiveAt[right.$2] ?? 0).compareTo(
+          _recentLiveAt[left.$2] ?? 0,
+        );
+        return byTime != 0 ? byTime : left.$1.compareTo(right.$1);
+      });
+    _setRecentLive([for (final (_, url) in ordered) url]);
     return _saveRecentLive();
   }
 
@@ -1702,18 +1957,22 @@ class Library extends ChangeNotifier {
       if (_recentLive.length >= maxRecentLive) break;
       if (_recentLiveUrls.add(url)) _recentLive.add(url);
     }
+    _recentLiveAt.removeWhere((url, _) => !_recentLiveUrls.contains(url));
   }
 
   Future<void> _saveRecentLive() {
     final key = _userKey(_recentLiveKey);
+    final timesKey = _userKey(_recentLiveAtKey);
     final payload = jsonEncode(_recentLive);
+    final times = jsonEncode(_recentLiveAt);
     // The catalogue browser caches its list against the revision, so the
     // Recently Viewed category has to count as a change to the library for
     // the new channel to reach the list it is showing.
     _revision++;
     notifyListeners();
     final operation = _pendingRecentLive.then((_) async {
-      if (!await preferences.setString(key, payload)) {
+      if (!await preferences.setString(key, payload) ||
+          !await preferences.setString(timesKey, times)) {
         throw StateError('Could not save your recently viewed channels.');
       }
     });

@@ -89,7 +89,14 @@ A local record whose URL cannot be mapped to a portable key is not synced.
   | Upcoming | `upcoming:<tmdb key>` | When it was added |
   | Dismissed recommendations | `dismissed:<key>` | None |
 
-- Settings cannot be combined, since each is one value. Each setting is its own record (`setting:browserOnStart`), and the most recent change wins.
+- Settings cannot be combined, since each is one value. Each setting is its own record (`setting:browserOnStart`), and the most recent change wins. Only a setting the user has actually chosen is sent on a first sync; one left at its default is not.
+- Each series' episodes are one record, `episodes:series:303`, holding the episodes in order. Each episode carries only its name, its file, its group, its stream id and the facts that In Progress needs: numbering, release date, running time, frame rate and rating. Descriptions, cast and artwork are not synced, because they would make a long series too big to send and the provider supplies them when the series is opened.
+  - An episode a device already lists keeps its own details when a list arrives.
+  - A list is sent only when it is new or its episodes have changed, not each time a daily refresh lists it again.
+  - A record over 400 KB is not sent at all, rather than being sent short.
+- Subtitle choices are one record per media key, `subtitles:<key>`.
+- A device's first sync stamps everything it sends as older than any real change (`updatedAt: 1`), except progress, which carries the time it was recorded. So a deliberate change on any device, such as a setting chosen or a channel unstarred, wins over what a device merely held when it joined.
+- Pushes are split by count (at most 500 records) and by size (about 2 MB), so that a first sync's episode lists stay inside the service's limits.
 - The password hash is stored as one document per user in the `auth` container, so a sync call can never read or overwrite it.
 
 ## API
@@ -109,10 +116,10 @@ A local record whose URL cannot be mapped to a portable key is not synced.
 ## Client
 
 - The client works offline first: local storage remains the source of truth, and the app behaves exactly as it does today when the service cannot be reached.
-- A new `lib/sync.dart` holds the HTTP client, the token and a **persisted outbox**.
-- The `Library` save paths add each change to the outbox. `Library.applyRemote()` merges pulled changes without adding them back to it.
-- **Push:** after 30 s without further changes, when the player closes, and when the app goes to the background. Playback still saves progress locally every few seconds, but that saving does not trigger a push.
-- **Pull:** on start-up after the library loads, when the app returns to the foreground, and when the home screen is opened.
+- `lib/sync.dart` holds the HTTP client, the token and a **persisted outbox**, which keeps only the newest change to each record.
+- `Library` reports each change through its `SyncedChanges` hook. Pulled changes come in through `Library.applySynced*` methods, which do not report them back.
+- **Each sync pushes and then pulls.** It runs on start-up, 30 s after a change, when the player closes, when the app goes to the background or comes back, every 10 minutes while the app is open, and from **Sync now** in Settings. A failed sync is retried after 2 minutes.
+- Playback still saves progress locally every few seconds, but those saves are combined into the next push.
 
 ## Per-user local storage
 
@@ -123,6 +130,8 @@ A local record whose URL cannot be mapped to a portable key is not synced.
 - Signing in with a different Xtream login switches to that user's keys.
 
 ## Phases
+
+All four phases are done.
 
 1. **Local only:** portable keys, per-user prefixes and the migration. No cloud is needed.
 2. **Backend:** the Static Web App, Cosmos, the four calls and the budget alert.

@@ -6,6 +6,7 @@ import 'package:http/testing.dart';
 import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/sync.dart';
+import 'package:iptv/upcoming.dart';
 import 'package:iptv/xtream_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -339,19 +340,23 @@ void main() {
         }
       },
     );
-    final before = {
+    Map<String, Map<String, dynamic>> favorites() => {
       for (final entry in server.of('alice').entries)
+        if (entry.key.startsWith('favorite:')) entry.key: entry.value,
+    };
+    final before = {
+      for (final entry in favorites().entries)
         entry.key: entry.value['updatedAt'],
     };
     await library.moveFavorite(drama.url, news.url);
     await sync.syncNow();
     final changed = [
-      for (final entry in server.of('alice').entries)
+      for (final entry in favorites().entries)
         if (entry.value['updatedAt'] != before[entry.key]) entry.key,
     ];
     expect(changed, ['favorite:live:103']);
     final positions = {
-      for (final entry in server.of('alice').entries)
+      for (final entry in favorites().entries)
         entry.key: entry.value['data']['position'] as num,
     };
     expect(
@@ -449,5 +454,373 @@ void main() {
     await sync.syncNow();
     expect(sync.available, isFalse);
     expect(server.calls, isEmpty);
+  });
+
+  group('episode lists', () {
+    final show = Channel(
+      name: 'A Show',
+      url: url('series', '303'),
+      kind: MediaKind.series,
+      seriesId: '303',
+    );
+    Channel episode(int number, {String? plot}) => Channel(
+      name: 'Episode $number',
+      url: url('series', '${900 + number}.mp4'),
+      group: 'Season 1',
+      kind: MediaKind.movie,
+      streamId: '${900 + number}',
+      metadata: {
+        'episode': 'true',
+        'season': '1',
+        'episodeNumber': '$number',
+        'released': '2026-0$number-01',
+        'plot': ?plot,
+      },
+    );
+
+    test('go out without their descriptions', () async {
+      await setUp0(
+        before: (library) async {
+          await library.replace(
+            [...catalogue, show],
+            'example.com',
+            account: alice,
+          );
+          await library.rememberSeriesEpisodes(show.url, [
+            episode(1, plot: 'Everything that happens.'),
+            episode(2),
+          ]);
+        },
+      );
+      final record = server.of('alice')['episodes:series:303']!;
+      expect(record['data']['file'], '303');
+      final episodes = record['data']['episodes'] as List;
+      expect(episodes, hasLength(2));
+      expect(episodes.first['file'], '901.mp4');
+      expect(episodes.first['metadata'], {
+        'episode': 'true',
+        'season': '1',
+        'episodeNumber': '1',
+        'released': '2026-01-01',
+      });
+      expect(jsonEncode(record), isNot(contains('secret')));
+    });
+
+    test('let another device\'s series into In Progress', () async {
+      await setUp0(
+        before: (library) => library.replace(
+          [...catalogue, show],
+          'example.com',
+          account: alice,
+        ),
+      );
+      final at = DateTime.now().millisecondsSinceEpoch;
+      server
+        ..put('alice', {
+          'id': 'episodes:series:303',
+          'type': 'episodes',
+          'updatedAt': at,
+          'data': {
+            'file': '303',
+            'episodes': [
+              for (final number in [1, 2])
+                {
+                  'name': 'Episode $number',
+                  'file': '${900 + number}.mp4',
+                  'group': 'Season 1',
+                  'streamId': '${900 + number}',
+                  'metadata': {'episode': 'true', 'episodeNumber': '$number'},
+                },
+            ],
+          },
+          'deleted': false,
+        })
+        ..put('alice', {
+          'id': 'progress:episode:901',
+          'type': 'progress',
+          'updatedAt': at,
+          'data': {'position': 1700000, 'duration': 1800000, 'file': '901.mp4'},
+          'deleted': false,
+        });
+      await sync.syncNow();
+      // Never opened here, yet it is in progress with the next one to watch.
+      expect(library.inProgressSeries().map((series) => series.url), [
+        show.url,
+      ]);
+      final known = library.knownEpisodesForSeries(show.url)!;
+      expect(known[library.resumeIndex(known)].url, episode(2).url);
+      expect(library.seriesWatchCount(show.url), (1, 2));
+    });
+
+    test('keep the details this device already has', () async {
+      await setUp0(
+        before: (library) async {
+          await library.replace(
+            [...catalogue, show],
+            'example.com',
+            account: alice,
+          );
+          await library.rememberSeriesEpisodes(show.url, [
+            episode(1, plot: 'Everything that happens.'),
+          ]);
+        },
+      );
+      // Another device has seen a second episode the provider added since.
+      server.put('alice', {
+        'id': 'episodes:series:303',
+        'type': 'episodes',
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+        'data': {
+          'file': '303',
+          'episodes': [
+            for (final number in [1, 2])
+              {'name': 'Episode $number', 'file': '${900 + number}.mp4'},
+          ],
+        },
+        'deleted': false,
+      });
+      await sync.syncNow();
+      final known = library.knownEpisodesForSeries(show.url)!;
+      expect(known.map((episode) => episode.url), [
+        episode(1).url,
+        episode(2).url,
+      ]);
+      expect(known.first.metadata['plot'], 'Everything that happens.');
+    });
+
+    test('are only sent again when they change', () async {
+      await setUp0(
+        before: (library) async {
+          await library.replace(
+            [...catalogue, show],
+            'example.com',
+            account: alice,
+          );
+          await library.rememberSeriesEpisodes(show.url, [episode(1)]);
+        },
+      );
+      final first = server.of('alice')['episodes:series:303']!['_ts'];
+      // A daily refresh lists the same episodes again.
+      await library.rememberManySeriesEpisodes({
+        show.url: [episode(1)],
+      });
+      await sync.syncNow();
+      expect(server.of('alice')['episodes:series:303']!['_ts'], first);
+      await library.rememberManySeriesEpisodes({
+        show.url: [episode(1), episode(2)],
+      });
+      await sync.syncNow();
+      expect(
+        server.of('alice')['episodes:series:303']!['data']['episodes'],
+        hasLength(2),
+      );
+    });
+
+    test('too long to send is left out, not sent short', () async {
+      await setUp0(
+        before: (library) async {
+          await library.replace(
+            [...catalogue, show],
+            'example.com',
+            account: alice,
+          );
+          await library.rememberSeriesEpisodes(show.url, [
+            for (var number = 1; number <= 3000; number++)
+              Channel(
+                name: 'Episode $number ${'with a very long title ' * 6}',
+                url: url('series', '${10000 + number}.mp4'),
+                kind: MediaKind.movie,
+              ),
+          ]);
+          await library.recordProgress(film.url, minute, hour);
+        },
+      );
+      expect(server.of('alice'), isNot(contains('episodes:series:303')));
+      // Everything else still went.
+      expect(server.of('alice'), contains('progress:movie:202'));
+    });
+  });
+
+  test('a large first sync is sent in several pushes', () async {
+    await setUp0(
+      before: (library) async {
+        await library.markManyWatched([
+          for (var id = 1; id <= 1200; id++) url('movie', '$id.mkv'),
+        ]);
+      },
+    );
+    expect(server.calls.where((call) => call == 'POST sync'), hasLength(3));
+    expect(
+      server.of('alice').keys.where((id) => id.startsWith('progress:')),
+      hasLength(1200),
+    );
+  });
+
+  group('recently viewed', () {
+    test(
+      'merges two devices\' channels in the order they were watched',
+      () async {
+        await setUp0(
+          before: (library) async {
+            library.clock = () =>
+                DateTime.now().subtract(const Duration(hours: 2));
+            await library.recordLiveView(news);
+            library.clock = DateTime.now;
+            await library.recordLiveView(drama);
+          },
+        );
+        server.put('alice', {
+          'id': 'recentLive:live:102',
+          'type': 'recentLive',
+          'updatedAt': DateTime.now().subtract(hour).millisecondsSinceEpoch,
+          'data': {'file': '102.ts'},
+          'deleted': false,
+        });
+        await sync.syncNow();
+        expect(library.recentlyViewedLive.map((channel) => channel.url), [
+          drama.url,
+          sport.url,
+          news.url,
+        ]);
+      },
+    );
+
+    test('a clear elsewhere leaves what was watched here since', () async {
+      await setUp0(
+        before: (library) async {
+          library.clock = () =>
+              DateTime.now().subtract(const Duration(hours: 2));
+          await library.recordLiveView(news);
+          library.clock = DateTime.now;
+          await library.recordLiveView(drama);
+        },
+      );
+      final clearedAt = DateTime.now().subtract(hour).millisecondsSinceEpoch;
+      for (final file in ['101', '103']) {
+        server.put('alice', {
+          'id': 'recentLive:live:$file',
+          'type': 'recentLive',
+          'updatedAt': clearedAt,
+          'data': null,
+          'deleted': true,
+        });
+      }
+      await sync.syncNow();
+      expect(library.recentlyViewedLive.map((channel) => channel.url), [
+        drama.url,
+      ]);
+    });
+  });
+
+  test('upcoming titles are added and removed both ways', () async {
+    const dune = UpcomingItem(tmdbId: 1, title: 'Dune', kind: MediaKind.movie);
+    const lost = UpcomingItem(tmdbId: 2, title: 'Lost', kind: MediaKind.series);
+    await setUp0(before: (library) => library.addUpcoming(dune));
+    expect(server.of('alice')['upcoming:movie:1']!['data']['title'], 'Dune');
+
+    server
+      ..put('alice', {
+        'id': 'upcoming:series:2',
+        'type': 'upcoming',
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+        'data': lost.toJson(),
+        'deleted': false,
+      })
+      ..put('alice', {
+        'id': 'upcoming:movie:1',
+        'type': 'upcoming',
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+        'data': null,
+        'deleted': true,
+      });
+    await sync.syncNow();
+    expect(library.upcoming.map((item) => item.key), ['series:2']);
+
+    await library.removeUpcoming(lost);
+    await sync.syncNow();
+    expect(server.of('alice')['upcoming:series:2']!['deleted'], isTrue);
+  });
+
+  test('dismissed recommendations and subtitle choices arrive', () async {
+    await setUp0(before: (library) => library.markNotInterested(news.url));
+    expect(server.of('alice'), contains('dismissed:live:101'));
+    server
+      ..put('alice', {
+        'id': 'dismissed:movie:202',
+        'type': 'dismissed',
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+        'data': {'file': '202.mkv'},
+        'deleted': false,
+      })
+      ..put('alice', {
+        'id': 'subtitles:movie:202',
+        'type': 'subtitles',
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+        'data': {
+          'enabled': true,
+          'language': 'en',
+          'textScale': 1.4,
+          'verticalPosition': 0.5,
+          'file': '202.mkv',
+        },
+        'deleted': false,
+      });
+    await sync.syncNow();
+    expect(library.isNotInterested(film.url), isTrue);
+    final subtitles = library.subtitlePreferencesFor(film.url);
+    expect(subtitles.enabled, isTrue);
+    expect(subtitles.textScale, 1.4);
+  });
+
+  group('settings', () {
+    test('only those chosen go in a first sync', () async {
+      await setUp0(before: (library) => library.setHideWatchedSeries(true));
+      final settings = {
+        for (final entry in server.of('alice').entries)
+          if (entry.key.startsWith('setting:'))
+            entry.key: entry.value['data']['value'],
+      };
+      expect(settings, {'setting:hideWatchedSeries': true});
+    });
+
+    test('a change elsewhere arrives, and one here goes out', () async {
+      await setUp0();
+      server.put('alice', {
+        'id': 'setting:showEpisodePlots',
+        'type': 'setting',
+        'updatedAt': DateTime.now().millisecondsSinceEpoch,
+        'data': {'value': true},
+        'deleted': false,
+      });
+      await sync.syncNow();
+      expect(library.showEpisodePlots, isTrue);
+
+      await library.setRecommendationSort('mostRecommended');
+      await sync.syncNow();
+      expect(
+        server.of('alice')['setting:recommendationSort']!['data']['value'],
+        'mostRecommended',
+      );
+    });
+
+    test(
+      'what a device sends on joining loses to a change made on purpose',
+      () async {
+        // Chosen before this device ever synced, so sent as older than
+        // anything changed on purpose since.
+        await setUp0(before: (library) => library.setBrowserOnStart(false));
+        expect(server.of('alice')['setting:browserOnStart']!['updatedAt'], 1);
+        // Turned back on, deliberately, on another device.
+        server.put('alice', {
+          'id': 'setting:browserOnStart',
+          'type': 'setting',
+          'updatedAt': DateTime.now().millisecondsSinceEpoch,
+          'data': {'value': true},
+          'deleted': false,
+        });
+        await sync.syncNow();
+        expect(library.browserOnStart, isTrue);
+      },
+    );
   });
 }
