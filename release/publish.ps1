@@ -104,11 +104,19 @@ function Invoke-Step([string]$Description, [scriptblock]$Action) {
     }
 }
 
-foreach ($tool in @('flutter', 'az')) {
-    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-        throw "$tool was not found on PATH."
-    }
+if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) {
+    throw 'flutter was not found on PATH.'
 }
+# A terminal opened before the Azure CLI was installed or upgraded cannot see
+# it on its PATH, so its install folders are tried too.
+$az = Get-Command az -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+if (-not $az) {
+    $az = @(
+        "$env:ProgramFiles\Microsoft SDKs\Azure\CLI2\wbin\az.cmd",
+        "${env:ProgramFiles(x86)}\Microsoft SDKs\Azure\CLI2\wbin\az.cmd"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+if (-not $az) { throw 'az was not found on PATH or in its install folder.' }
 if (-not (Test-Path $pubspecPath)) { throw "No pubspec.yaml at $pubspecPath." }
 if (-not (Test-Path $manifestPath)) { throw "No manifest at $manifestPath." }
 
@@ -209,7 +217,7 @@ try {
 
     # --- Publish: packages first, then the manifest that points at them -----
     Invoke-Step 'Uploading app-release.zip' {
-        az storage blob upload `
+        & $az storage blob upload `
             --account-name $account `
             --container-name $container `
             --name iptv/app-release.zip `
@@ -223,7 +231,7 @@ try {
     #Kept for copies installed before releases were zipped, which still ask
     #for the plain package.
     Invoke-Step 'Uploading app-release.apk' {
-        az storage blob upload `
+        & $az storage blob upload `
             --account-name $account `
             --container-name $container `
             --name iptv/app-release.apk `
@@ -235,7 +243,7 @@ try {
     }
 
     Invoke-Step 'Uploading version.json' {
-        az storage blob upload `
+        & $az storage blob upload `
             --account-name $account `
             --container-name $container `
             --name iptv/version.json `

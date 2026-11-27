@@ -21,7 +21,7 @@ cd backend
 
 It also keeps the existing token secret, so running it again does not sign devices out.
 
-**The budget only warns. It does not stop spending.** It emails you when charges pass 1% of the amount (the first penny on the default of 1) and again at 100%.
+**The budget only warns. It does not stop spending.** It counts only the `iptv-sync` resource group, not the rest of the subscription. It emails you when that group's charges pass 1% of the amount (the first penny on the default of 1) and again at 100%.
 
 ## Staying free
 

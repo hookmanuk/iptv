@@ -218,6 +218,16 @@ $budget = @{
         amount        = $BudgetAmount
         timeGrain     = 'Monthly'
         timePeriod    = @{ startDate = $start }
+        # Only this service's own resource group. Without it the budget counts
+        # everything else in the subscription too, and warns about charges
+        # this service has nothing to do with.
+        filter        = @{
+            dimensions = @{
+                name     = 'ResourceGroupName'
+                operator = 'In'
+                values   = @($ResourceGroup)
+            }
+        }
         notifications = @{
             anyCharge = @{
                 enabled       = $true
