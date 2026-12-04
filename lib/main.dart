@@ -3167,17 +3167,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                   ),
                                   const VerticalDivider(width: 1),
                                 ],
-                                Expanded(
-                                  child: Focus(
-                                    focusNode: _homeRegion,
-                                    child:
-                                        _browserOpen &&
-                                            _preview != null &&
-                                            _preview!.kind != MediaKind.live
-                                        ? _infoPanel(_preview!)
-                                        : _favoritesHome(columns: columns),
-                                  ),
-                                ),
+                                Expanded(child: _homeBeside(columns)),
                               ],
                             );
                           }
@@ -3286,6 +3276,72 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The screen beneath a card's details, as it was when they opened.
   Widget? _behindDetails;
 
+  /// The home rows beneath the details the catalogue fills the pane beside
+  /// it with, and what they were built from.
+  Widget? _rowsBesidePreview;
+  Object? _rowsBesidePreviewInputs;
+
+  /// Everything the home rows themselves are built from. The details shown
+  /// in their place are not among them: moving through the catalogue changes
+  /// those with every row, and the rows not at all.
+  Object _rowInputs(int columns) => (
+    widget.library.revision,
+    _homeFilter,
+    _recommendationSort,
+    _recommendationRevision,
+    _trendingRevision,
+    _reordering,
+    _moving,
+    _browserOpen,
+    columns,
+  );
+
+  /// The pane beside the catalogue: the home rows, or the details of what the
+  /// catalogue has highlighted. The rows stay built beneath the details —
+  /// hidden, out of reach of focus, and the same widget for as long as the
+  /// details are up — so neither moving through the catalogue nor coming
+  /// back to the rows builds every one of them afresh. Where something they
+  /// show did change meanwhile, they are brought up to date a moment after
+  /// they reappear.
+  Widget _homeBeside(int columns) {
+    final preview = _preview;
+    final showing =
+        _browserOpen && preview != null && preview.kind != MediaKind.live;
+    final Widget rows;
+    if (showing) {
+      rows = _rowsBesidePreview ??= _favoritesHome(columns: columns);
+      _rowsBesidePreviewInputs ??= _rowInputs(columns);
+    } else if (_rowsBesidePreview case final kept?) {
+      rows = kept;
+      final stale = _rowsBesidePreviewInputs != _rowInputs(columns);
+      _rowsBesidePreview = null;
+      _rowsBesidePreviewInputs = null;
+      if (stale) {
+        _afterFrame(() {
+          if (mounted) setState(() {});
+        });
+      }
+    } else {
+      rows = _favoritesHome(columns: columns);
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(
+          offstage: showing,
+          child: ExcludeFocus(
+            excluding: showing,
+            child: TickerMode(
+              enabled: !showing,
+              child: Focus(focusNode: _homeRegion, child: rows),
+            ),
+          ),
+        ),
+        if (showing) _infoPanel(preview),
+      ],
+    );
+  }
+
   /// What [_behindDetails] was built from, so Back can tell whether it is
   /// still what the screen would show.
   Object? _behindDetailsInputs;
@@ -3303,9 +3359,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _moving,
   );
 
-  /// The screen behind the player, as it was when playback began. While a
-  /// video plays it is the same widget from frame to frame, so nothing the
-  /// player redraws rebuilds it.
+  /// The screen as it was last shown. When a video starts it is kept behind
+  /// the player as that very widget, so Flutter finds nothing to rebuild:
+  /// neither starting playback nor anything the player redraws while it
+  /// plays rebuilds the hidden rows. They are brought up to date as the
+  /// player is left.
   Widget? _homeBehindPlayer;
 
   /// Puts the player over [home] rather than in its place. The screen behind
@@ -3316,8 +3374,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _withPlayer(Widget home) {
     final selected = _selected;
     final playing = selected != null;
-    if (!playing) _homeBehindPlayer = null;
-    final behind = playing ? (_homeBehindPlayer ??= home) : home;
+    if (!playing) _homeBehindPlayer = home;
+    final behind = playing ? (_homeBehindPlayer ?? home) : home;
     // The player stays where it is once the viewer leaves it, stopped and
     // hidden, and the next video opens in it. Taking it down destroyed the
     // native view and released its decoder, which held Back up for over a
