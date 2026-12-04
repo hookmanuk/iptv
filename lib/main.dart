@@ -879,6 +879,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// focus parents rather than scopes: a scope would confine the directional
   /// buttons to one region, cutting the title bar and the other region off
   /// from a TV remote.
+  /// A card's details, which sit over the home rows rather than in their
+  /// place, and so need a region of their own.
+  final _detailRegion = FocusNode(debugLabel: 'details', skipTraversal: true);
   final _homeRegion = FocusNode(debugLabel: 'favourites', skipTraversal: true)
     ..canRequestFocus = false;
   final _browserRegion = FocusNode(debugLabel: 'browser', skipTraversal: true)
@@ -1272,6 +1275,7 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.removeObserver(_lifecycle);
     _search.dispose();
     _homeRegion.dispose();
+    _detailRegion.dispose();
     _browserRegion.dispose();
     _headerRegion.dispose();
     _kindSwitchRegion.dispose();
@@ -3136,89 +3140,136 @@ class _HomeScreenState extends State<HomeScreen> {
                           focusNode: _browserRegion,
                           child: _channelBrowser(sideBySide: sideBySide),
                         );
+                        Widget mainView() {
+                          // Nothing imported yet: the heading still carries
+                          // Settings and the + menu, which are the only way
+                          // to a library at all.
+                          if (widget.library.channels.isEmpty) {
+                            return Focus(
+                              focusNode: _homeRegion,
+                              child: Column(
+                                children: [
+                                  _homeHeader(),
+                                  Expanded(child: _emptyLibrary()),
+                                ],
+                              ),
+                            );
+                          }
+                          if (sideBySide) {
+                            return Row(
+                              children: [
+                                if (_browserOpen) ...[
+                                  SizedBox(
+                                    width: constraints.maxWidth >= 1400
+                                        ? 430
+                                        : 370,
+                                    child: browser(),
+                                  ),
+                                  const VerticalDivider(width: 1),
+                                ],
+                                Expanded(
+                                  child: Focus(
+                                    focusNode: _homeRegion,
+                                    child:
+                                        _browserOpen &&
+                                            _preview != null &&
+                                            _preview!.kind != MediaKind.live
+                                        ? _infoPanel(_preview!)
+                                        : _favoritesHome(columns: columns),
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+                          // The browser covers a phone screen, so it replaces the
+                          // home view rather than squeezing beside it. The
+                          // details of the row the viewer tapped share that
+                          // screen — beside the list in landscape, under it
+                          // in portrait — so the row stays in reach for the
+                          // tap that opens it.
+                          if (_browserOpen) {
+                            final preview = _preview;
+                            if (preview == null ||
+                                preview.kind == MediaKind.live) {
+                              return browser();
+                            }
+                            final panel = _infoPanel(preview);
+                            return constraints.maxWidth >= constraints.maxHeight
+                                ? Row(
+                                    children: [
+                                      Expanded(child: browser()),
+                                      const VerticalDivider(width: 1),
+                                      Expanded(child: panel),
+                                    ],
+                                  )
+                                : Column(
+                                    children: [
+                                      Expanded(child: browser()),
+                                      const Divider(height: 1),
+                                      Expanded(child: panel),
+                                    ],
+                                  );
+                          }
+                          return Focus(
+                            focusNode: _homeRegion,
+                            child: _favoritesHome(columns: columns),
+                          );
+                        }
+
                         // The details of a card the viewer opened take
                         // the whole screen: the catalogue stood down as
                         // they were opened, and a series shows its own
-                        // episodes here rather than in the sidebar.
+                        // episodes here rather than in the sidebar. What
+                        // they cover stays built beneath them — hidden,
+                        // out of reach of focus, and the same widget for
+                        // as long as they are open — so Back shows the
+                        // rows again where they were, rather than
+                        // building every one of them afresh.
                         final detail = _detail;
+                        final Widget main;
                         if (detail != null) {
-                          return Focus(
-                            focusNode: _homeRegion,
-                            child: _detailView(detail, sideBySide: sideBySide),
-                          );
+                          main = _behindDetails ??= mainView();
+                          _behindDetailsInputs ??= _homeInputs();
+                        } else if (_behindDetails case final kept?) {
+                          // Back from the details shows the screen kept
+                          // beneath them at once. Only a video played from
+                          // them changes what it shows — In Progress, a
+                          // watched count — and then it is brought up to
+                          // date a moment later, rather than holding Back up.
+                          main = kept;
+                          final stale = _behindDetailsInputs != _homeInputs();
+                          _behindDetails = null;
+                          _behindDetailsInputs = null;
+                          if (stale) {
+                            _afterFrame(() {
+                              if (mounted) setState(() {});
+                            });
+                          }
+                        } else {
+                          main = mainView();
                         }
-                        // Nothing imported yet: the heading still carries
-                        // Settings and the + menu, which are the only way
-                        // to a library at all.
-                        if (widget.library.channels.isEmpty) {
-                          return Focus(
-                            focusNode: _homeRegion,
-                            child: Column(
-                              children: [
-                                _homeHeader(),
-                                Expanded(child: _emptyLibrary()),
-                              ],
-                            ),
-                          );
-                        }
-                        if (sideBySide) {
-                          return Row(
-                            children: [
-                              if (_browserOpen) ...[
-                                SizedBox(
-                                  width: constraints.maxWidth >= 1400
-                                      ? 430
-                                      : 370,
-                                  child: browser(),
-                                ),
-                                const VerticalDivider(width: 1),
-                              ],
-                              Expanded(
-                                child: Focus(
-                                  focusNode: _homeRegion,
-                                  child:
-                                      _browserOpen &&
-                                          _preview != null &&
-                                          _preview!.kind != MediaKind.live
-                                      ? _infoPanel(_preview!)
-                                      : _favoritesHome(columns: columns),
+                        return Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Offstage(
+                              offstage: detail != null,
+                              child: ExcludeFocus(
+                                excluding: detail != null,
+                                child: TickerMode(
+                                  enabled: detail == null,
+                                  child: main,
                                 ),
                               ),
-                            ],
-                          );
-                        }
-                        // The browser covers a phone screen, so it replaces the
-                        // home view rather than squeezing beside it. The
-                        // details of the row the viewer tapped share that
-                        // screen — beside the list in landscape, under it
-                        // in portrait — so the row stays in reach for the
-                        // tap that opens it.
-                        if (_browserOpen) {
-                          final preview = _preview;
-                          if (preview == null ||
-                              preview.kind == MediaKind.live) {
-                            return browser();
-                          }
-                          final panel = _infoPanel(preview);
-                          return constraints.maxWidth >= constraints.maxHeight
-                              ? Row(
-                                  children: [
-                                    Expanded(child: browser()),
-                                    const VerticalDivider(width: 1),
-                                    Expanded(child: panel),
-                                  ],
-                                )
-                              : Column(
-                                  children: [
-                                    Expanded(child: browser()),
-                                    const Divider(height: 1),
-                                    Expanded(child: panel),
-                                  ],
-                                );
-                        }
-                        return Focus(
-                          focusNode: _homeRegion,
-                          child: _favoritesHome(columns: columns),
+                            ),
+                            if (detail != null)
+                              Focus(
+                                focusNode: _detailRegion,
+                                child: _detailView(
+                                  detail,
+                                  sideBySide: sideBySide,
+                                ),
+                              ),
+                          ],
                         );
                       },
                     ),
@@ -3230,6 +3281,26 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     ),
+  );
+
+  /// The screen beneath a card's details, as it was when they opened.
+  Widget? _behindDetails;
+
+  /// What [_behindDetails] was built from, so Back can tell whether it is
+  /// still what the screen would show.
+  Object? _behindDetailsInputs;
+
+  /// Everything the screen beneath a card's details is built from.
+  Object _homeInputs() => (
+    widget.library.revision,
+    _homeFilter,
+    _recommendationSort,
+    _recommendationRevision,
+    _trendingRevision,
+    _browserOpen,
+    _preview,
+    _reordering,
+    _moving,
   );
 
   /// The screen behind the player, as it was when playback began. While a
@@ -4435,10 +4506,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (!_trending.containsKey(kind)) return null;
     final items = [
-      for (final channel in _trendingChannels(
-        widget.library.channelsOfKind(kind),
-        kind: kind,
-      ))
+      for (final channel in _trendingVisible(kind))
         if (documentaries == null || channel.isDocumentary == documentaries)
           channel,
     ];
@@ -4720,6 +4788,24 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The channels in [channels] that TMDB has trending, newest copy of each
   /// title only, in TMDB's order. [kind] says which trending list to match
   /// against, for the home rows that show more than one at a time.
+  /// What TMDB has trending that the catalogue carries, less any series
+  /// hidden as fully watched. Matched against the whole catalogue, which is
+  /// the same list from one build to the next, so the matching — every title
+  /// in the catalogue normalised and looked up — is done once rather than
+  /// every time the library changes.
+  List<Channel> _trendingVisible(MediaKind kind) {
+    final library = widget.library;
+    final matched = _trendingChannels(
+      library.catalogueOfKind(kind),
+      kind: kind,
+    );
+    if (kind != MediaKind.series || !library.hideWatchedSeries) return matched;
+    return [
+      for (final channel in matched)
+        if (!library.isSeriesWatched(channel.url)) channel,
+    ];
+  }
+
   List<Channel> _trendingChannels(List<Channel> channels, {MediaKind? kind}) {
     final mediaKind = kind ?? _kind;
     final items = _trending[mediaKind];
@@ -5041,7 +5127,7 @@ class _HomeScreenState extends State<HomeScreen> {
           // library keeps this list in the order it is shown in.
           ? library.recentlyViewedLive
           : _trendingView
-          ? _trendingChannels(kindChannels)
+          ? _trendingVisible(_kind)
           : _recommendedView
           ? _recommendations.forScope(_scope, sort: _recommendationSort)
           : _inProgressView

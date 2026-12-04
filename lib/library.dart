@@ -1051,19 +1051,47 @@ class Library extends ChangeNotifier {
   /// A catalogue refresh updates many series at once. Encode and persist each
   /// cache once for the whole refresh instead of twice for every series.
   Future<void> rememberManySeriesEpisodes(Map<String, List<Channel>> updates) {
-    if (updates.isEmpty) return Future.value();
     final at = clock();
+    var changed = false;
     for (final MapEntry(key: seriesUrl, value: episodes) in updates.entries) {
+      // Opening a series lists its episodes again, almost always just as they
+      // were. A list that is the same changes nothing, and counting it as a
+      // change made the home rows work everything out afresh behind it.
+      if (_sameEpisodeDetails(_episodeChannels[seriesUrl], episodes)) {
+        continue;
+      }
       // A daily refresh lists every series with progress again; only a list
       // that is new, or has new episodes in it, is worth sending anywhere.
       if (!_sameEpisodes(_seriesEpisodes[seriesUrl], episodes)) {
         syncedChanges?.episodesChanged(seriesUrl, episodes, at);
       }
       _rememberSeriesEpisodes(seriesUrl, episodes);
+      changed = true;
     }
+    if (!changed) return Future.value();
     _visibleKindChannels.clear();
     _revision++;
     return Future.wait([_saveSeriesEpisodes(), _saveEpisodeChannels()]);
+  }
+
+  /// Whether [episodes] are what is already listed, down to their details.
+  static bool _sameEpisodeDetails(
+    List<Channel>? known,
+    List<Channel> episodes,
+  ) {
+    if (known == null || known.length != episodes.length) return false;
+    for (var index = 0; index < known.length; index++) {
+      final was = known[index];
+      final now = episodes[index];
+      if (was.url != now.url ||
+          was.name != now.name ||
+          was.group != now.group ||
+          was.logo != now.logo ||
+          !mapEquals(was.metadata, now.metadata)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static bool _sameEpisodes(List<String>? known, List<Channel> episodes) {
@@ -1697,6 +1725,11 @@ class Library extends ChangeNotifier {
   }
 
   int countOfKind(MediaKind kind) => _allOfKind(kind).length;
+
+  /// The whole catalogue of one kind, watched series and all. Unlike
+  /// [channelsOfKind] it stays the same list until the catalogue itself
+  /// changes, so work matched against it can be kept.
+  List<Channel> catalogueOfKind(MediaKind kind) => _allOfKind(kind);
 
   /// The favourite channels in display order, skipping any that the current
   /// playlist no longer contains.
