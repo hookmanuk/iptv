@@ -1696,6 +1696,13 @@ class NativeVideoPlayerController {
     await _methodChannel?.pause();
   }
 
+  /// Stops playback and lets go of the stream and its decoders, keeping the
+  /// player and its view for the next [load]. Much cheaper than [dispose]
+  /// for a player that will be used again.
+  Future<void> stop() async {
+    await _methodChannel?.stop();
+  }
+
   /// Seeks to a specific position
   Future<void> seekTo(Duration position) async {
     await _methodChannel?.seekTo(position);

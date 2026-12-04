@@ -157,6 +157,18 @@ class VideoPlayerMethodChannel {
     }
   }
 
+  /// Stops playback and lets go of the stream, keeping the player and its
+  /// view for the next load.
+  Future<void> stop() async {
+    try {
+      await _methodChannel.invokeMethod<void>('stop', <String, Object>{
+        'viewId': primaryPlatformViewId,
+      });
+    } catch (e) {
+      debugPrint('Error calling stop: $e');
+    }
+  }
+
   /// Pauses video playback
   Future<void> pause() async {
     try {

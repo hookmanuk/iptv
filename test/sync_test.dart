@@ -411,6 +411,32 @@ void main() {
     expect(server.of('alice'), contains('progress:movie:202'));
   });
 
+  test('nothing is synced while something plays, and it goes after', () async {
+    await setUp0();
+    sync.dispose();
+    sync = LibrarySync(
+      library,
+      api: SyncApi(server.client, base: 'https://sync.example.com/api'),
+      pushDelay: const Duration(milliseconds: 10),
+      pullEvery: const Duration(milliseconds: 10),
+      retryAfter: const Duration(hours: 1),
+      afterPlayback: Duration.zero,
+    )..start(watchLifecycle: false);
+    await sync.settle();
+    sync.playing = true;
+    server.calls.clear();
+
+    await library.recordProgress(film.url, minute * 10, hour);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(server.calls, isEmpty);
+
+    sync.playing = false;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await sync.settle();
+    expect(server.calls, contains('POST sync'));
+    expect(server.of('alice'), contains('progress:movie:202'));
+  });
+
   test('a change the service refuses does not hold back the rest', () async {
     await setUp0();
     server.refused.add('progress:movie:202');

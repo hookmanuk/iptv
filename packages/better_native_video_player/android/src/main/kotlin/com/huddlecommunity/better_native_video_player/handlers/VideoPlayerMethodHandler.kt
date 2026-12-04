@@ -217,6 +217,7 @@ class VideoPlayerMethodHandler(
             "setAudioTrack" -> handleSetAudioTrack(call, result)
             "play" -> handlePlay(result)
             "pause" -> handlePause(result)
+            "stop" -> handleStop(result)
             "seekTo" -> handleSeekTo(call, result)
             "setVolume" -> handleSetVolume(call, result)
             "setSpeed" -> handleSetSpeed(call, result)
@@ -464,6 +465,18 @@ class VideoPlayerMethodHandler(
         // immediate abandon silences the session when a lifecycle race pauses
         // right as the app enters Picture-in-Picture (HAB-836).
         scheduleDeferredAudioFocusAbandon()
+        result.success(null)
+    }
+
+    /**
+     * Stops playback and lets go of the stream and its decoders, keeping the
+     * player and its view for the next load. Releasing them outright makes
+     * the main thread wait on the codec, which takes about a second on a TV
+     * stick; stopping hands that to the playback thread.
+     */
+    private fun handleStop(result: MethodChannel.Result) {
+        player.stop()
+        abandonAudioFocusForPlayback()
         result.success(null)
     }
 

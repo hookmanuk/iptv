@@ -1268,6 +1268,107 @@ void main() {
     expect(episodeRow(1), findsOneWidget);
   });
 
+  testWidgets('Back with the controls up puts them away, and the next leaves', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    await pumpAndOpenSeries(tester, store, stubPlayer: true);
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+    await tester.tap(episodeRow(2));
+    await tester.pumpAndSettle();
+
+    double controlsOpacity() => tester
+        .widget<AnimatedOpacity>(
+          find.ancestor(
+            of: find.byIcon(Icons.play_circle_outline),
+            matching: find.byType(AnimatedOpacity),
+          ),
+        )
+        .opacity;
+    expect(controlsOpacity(), 1);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(controlsOpacity(), 0);
+    expect(episodeRow(1), findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(episodeRow(1), findsOneWidget);
+  });
+
+  testWidgets('the release of a Back that left the player is claimed', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    await pumpAndOpenSeries(tester, store, stubPlayer: true);
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+    await tester.tap(episodeRow(2));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    // The press closes the player; its release only arrives afterwards.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(episodeRow(1), findsOneWidget);
+    // Unclaimed, Android would make it a second Back, out of the series.
+    expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.escape), isTrue);
+    await tester.pumpAndSettle();
+    expect(episodeRow(1), findsOneWidget);
+
+    // A Back the player did not take keeps its release for Android.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+    expect(await tester.sendKeyUpEvent(LogicalKeyboardKey.escape), isFalse);
+  });
+
+  testWidgets('leaving keeps the player, stopped, for the next video', (
+    tester,
+  ) async {
+    final store = await makeLibrary();
+    var players = 0;
+    PlaybackRequest? request;
+    await tester.binding.setSurfaceSize(const Size(1000, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      IptvApp(
+        library: store,
+        seriesLoader: (_, _) async => episodes(4),
+        playbackBuilder: (value) {
+          request = value;
+          return _CountedPlayer(onCreated: () => players++);
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('browser-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+    await tester.tap(seriesRow);
+    await tester.pumpAndSettle();
+
+    await tester.tap(episodeRow(2));
+    await tester.pumpAndSettle();
+    expect(request!.active, isTrue);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    // Back in the list, the player stopped and out of sight, not taken down.
+    expect(episodeRow(1), findsOneWidget);
+    expect(request!.active, isFalse);
+    expect(find.byType(_CountedPlayer), findsNothing);
+    expect(find.byType(_CountedPlayer, skipOffstage: false), findsOneWidget);
+
+    await tester.tap(episodeRow(3));
+    await tester.pumpAndSettle();
+    expect(request!.active, isTrue);
+    expect(request!.channel.url, episodes(4)[2].url);
+    expect(players, 1);
+  });
+
   group('leaving an episode', () {
     /// Opens the series in the browser with a player stub that hands back
     /// the request, so a test can report progress and the end of the stream.
@@ -1420,4 +1521,25 @@ void main() {
     );
     expect(store.subtitlePreferencesFor(series.url).textScale, 1.2);
   });
+}
+
+/// A stand-in player that says when it is created, so a test can tell a
+/// player kept from one built afresh.
+class _CountedPlayer extends StatefulWidget {
+  const _CountedPlayer({required this.onCreated});
+  final VoidCallback onCreated;
+
+  @override
+  State<_CountedPlayer> createState() => _CountedPlayerState();
+}
+
+class _CountedPlayerState extends State<_CountedPlayer> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onCreated();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
 }

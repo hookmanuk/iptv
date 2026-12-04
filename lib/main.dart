@@ -316,6 +316,22 @@ class _SubtitleSliderState extends State<_SubtitleSlider> {
   );
 }
 
+/// Calls [action] as the app goes into the background. A plain observer
+/// rather than an [AppLifecycleListener], which asserts on the order states
+/// arrive in, and some hosts skip states.
+class _OnBackground with WidgetsBindingObserver {
+  _OnBackground(this.action);
+  final VoidCallback action;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      action();
+    }
+  }
+}
+
 /// Paint immediately while disk reads and catalogue decoding are in flight.
 class _Startup extends StatefulWidget {
   const _Startup();
@@ -400,10 +416,15 @@ class PlaybackRequest {
     required this.controller,
     required this.matchDisplay,
     required this.subtitlePreferences,
+    this.active = true,
   });
 
   final Channel channel;
   final Duration? startAt;
+
+  /// False while the player is kept, hidden and stopped, after the viewer
+  /// left it. See [Playback.active].
+  final bool active;
   final void Function(Duration position, Duration duration) onProgress;
 
   /// Called once the stream has played through to its end.
@@ -1072,6 +1093,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final _playerScrubFocus = FocusNode(debugLabel: 'seek bar');
   final _playerControlsScope = FocusScopeNode(debugLabel: 'player controls');
   final _playbackController = PlaybackController();
+  late final _OnBackground _lifecycle;
   bool _controlsVisible = true;
   Timer? _controlsTimer;
 
@@ -1209,6 +1231,11 @@ class _HomeScreenState extends State<HomeScreen> {
             .asNameMap()[widget.library.recommendationSort] ??
         RecommendationSort.newest;
     FocusManager.instance.addListener(_trackFocus);
+    HardwareKeyboard.instance.addHandler(_onHardwareKey);
+    // Playback saves where it has got to only every so often; going into
+    // the background may be the last chance to keep the rest.
+    _lifecycle = _OnBackground(() => unawaited(widget.library.flushProgress()));
+    WidgetsBinding.instance.addObserver(_lifecycle);
     _playbackController.addListener(_onPlaybackProgress);
     // The channel list opens with the app, and takes the focus, unless the
     // viewer has turned that off in Settings.
@@ -1241,6 +1268,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_trackFocus);
+    HardwareKeyboard.instance.removeHandler(_onHardwareKey);
+    WidgetsBinding.instance.removeObserver(_lifecycle);
     _search.dispose();
     _homeRegion.dispose();
     _browserRegion.dispose();
@@ -2324,6 +2353,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _endReorder();
     });
     _setImmersive(true);
+    // Nothing is synced while something plays: the remote has to be
+    // answered at once, and progress goes as soon as it stops.
+    widget.sync?.playing = true;
     // A television's sleep timer counts button presses, not playback.
     unawaited(SystemChannel.keepScreenOn(true));
     // The controls open focused on a button, so left and right have somewhere
@@ -2385,7 +2417,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _closePlayer() {
-    unawaited(widget.sync?.syncNow());
+    // Syncing waits until the screen behind the player has settled.
+    widget.sync?.playing = false;
+    // The player reports where it stopped as it is taken down, in the frame
+    // this one schedules; that is the position kept.
+    _afterFrame(() => unawaited(widget.library.flushProgress()));
     _scrubTo = null;
     _scrubCommitTimer?.cancel();
     _scrubCommitTimer = null;
@@ -2401,6 +2437,7 @@ class _HomeScreenState extends State<HomeScreen> {
         !_watchedBeforePlayback &&
         _watchedThresholdReached;
     setState(() {
+      _keptPlayer = channel;
       _selected = null;
       _selectedSeries = null;
       _resumeAt = null;
@@ -2487,7 +2524,10 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _detailStack.clear();
         _detailFromBrowser = false;
-        _preview = null;
+        // The series' own details fill the pane beside its episodes. Left
+        // empty, that pane fell back to the home rows, every one of them
+        // built from scratch behind a list that was all the viewer wanted.
+        _preview = series;
         _openRequested = null;
         _kind = MediaKind.series;
         _group = _defaultGroup;
@@ -2496,13 +2536,26 @@ class _HomeScreenState extends State<HomeScreen> {
         _endReorder();
       });
       unawaited(_loadSelectedGroup());
-      unawaited(_openSeries(series));
+      // The episodes already known are shown at once; the provider's list
+      // replaces them as it arrives, rather than holding the screen up.
+      unawaited(
+        _openSeries(
+          series,
+          known: widget.library.knownEpisodesForSeries(series.url),
+        ),
+      );
       return;
     }
     // The return node would hold the focus on the episode just played.
     setState(() {
       _restoreEpisodeUrl = null;
       _episodeReturnUrl = null;
+      // Whatever details were beside the list stay; with none, the series'
+      // own, never the home rows built behind it.
+      final preview = _preview;
+      if (preview == null || preview.kind == MediaKind.live) {
+        _preview = series;
+      }
     });
     _afterFrame(() {
       if (!mounted) return;
@@ -2520,12 +2573,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Reads a series' episodes and shows them: in the catalogue, or — with
   /// [inBrowser] off — in the details the home screen opened for it.
-  Future<void> _openSeries(Channel series, {bool inBrowser = true}) async {
+  ///
+  /// [known] episodes, where given, are shown while the provider is asked,
+  /// and the list lands on the episode to watch next straight away.
+  Future<void> _openSeries(
+    Channel series, {
+    bool inBrowser = true,
+    List<Channel>? known,
+  }) async {
     _browserReturnUrl = series.url;
     _seriesReturnOffset = _browserScroll.hasClients ? _browserScroll.offset : 0;
     setState(() {
       _series = series;
-      _episodes = null;
+      _episodes = known;
       _episodeError = null;
       if (inBrowser) _browserOpen = true;
       // A newly opened series opens on its resume episode, not on a row left
@@ -2534,6 +2594,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _episodeReturnUrl = null;
       _endReorder();
     });
+    if (known != null) {
+      _revealResumeEpisode(series, widget.library.resumeIndex(known));
+    }
     // The episode list autofocuses its back button as it builds.
     final account = widget.library.account;
     if (account == null || series.seriesId == null) {
@@ -2556,7 +2619,11 @@ class _HomeScreenState extends State<HomeScreen> {
             .rememberSeriesEpisodes(series.url, episodes)
             .catchError((Object _) {}),
       );
-      _revealResumeEpisode(series, widget.library.resumeIndex(episodes));
+      // Shown from what was known, the list already landed; it is not pulled
+      // back from wherever the viewer has moved to since.
+      if (known == null) {
+        _revealResumeEpisode(series, widget.library.resumeIndex(episodes));
+      }
     } on XtreamException catch (error) {
       if (mounted && _series?.url == series.url) {
         setState(() => _episodeError = error.message);
@@ -2908,6 +2975,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _endReorder();
         _search.clear();
       });
+      widget.sync?.playing = true;
     }
   }
 
@@ -2942,7 +3010,13 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (_reordering) {
       setState(_endReorder);
     } else if (_selected != null) {
-      _closePlayer();
+      // Back with the controls up puts them away, and the next one leaves.
+      // A failed stream keeps its controls up, and has nothing to go back to.
+      if (_controlsVisible && !_playerError) {
+        _hideControls();
+      } else {
+        _closePlayer();
+      }
     } else if (_detail != null) {
       // The details hold a series' episode list of their own, so they are
       // asked before the catalogue's.
@@ -2952,8 +3026,56 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (_browserOpen) {
       _setBrowserOpen(false);
     } else if (allowExit) {
-      unawaited(_confirmExit());
+      _countExitPress();
     }
+  }
+
+  /// Set as the player takes a Back press, so that the release which follows
+  /// is claimed too, wherever focus has gone by then. Android turns a Back
+  /// release nobody claimed into a second Back of its own; a press that
+  /// closed the player left its release to arrive after the player, and its
+  /// key handler, were gone, and that second Back took the viewer out of the
+  /// episode list they had just come back to.
+  bool _claimBackRelease = false;
+
+  /// Sees every key before the focused widgets do.
+  bool _onHardwareKey(KeyEvent event) {
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.escape &&
+        key != LogicalKeyboardKey.goBack &&
+        key != LogicalKeyboardKey.browserBack) {
+      return false;
+    }
+    if (event is KeyDownEvent) {
+      // Whoever takes this press decides afresh about its release.
+      _claimBackRelease = false;
+      return false;
+    }
+    if (event is KeyUpEvent && _claimBackRelease) {
+      _claimBackRelease = false;
+      return true;
+    }
+    return false;
+  }
+
+  /// A remote's Back is pressed often and without looking, so it takes this
+  /// many on the home screen, each soon after the last, to ask about leaving.
+  static const _backsToExit = 4;
+  static const _exitPressWindow = Duration(seconds: 3);
+  int _exitPresses = 0;
+  DateTime? _lastExitPress;
+
+  void _countExitPress() {
+    final now = DateTime.now();
+    final last = _lastExitPress;
+    if (last == null || now.difference(last) > _exitPressWindow) {
+      _exitPresses = 0;
+    }
+    _lastExitPress = now;
+    if (++_exitPresses < _backsToExit) return;
+    _exitPresses = 0;
+    _lastExitPress = null;
+    unawaited(_confirmExit());
   }
 
   Future<void> _confirmExit() => showDialog<void>(
@@ -2991,128 +3113,176 @@ class _HomeScreenState extends State<HomeScreen> {
       // buttons can reach the title bar controls from the content below.
       child: FocusTraversalGroup(
         policy: ReadingOrderTraversalPolicy(),
-        child: _selected != null
-            ? Scaffold(backgroundColor: Colors.black, body: _fullscreenPlayer())
-            : Scaffold(
-                resizeToAvoidBottomInset: _browserOpen,
-                body: SafeArea(
-                  child: Column(
-                    children: [
-                      if (_busy) const LinearProgressIndicator(minHeight: 2),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final sideBySide = constraints.maxWidth >= 900;
-                            // Sized from the window, not from the pane the
-                            // grid lands in, so showing the browser leaves the
-                            // same tiles in the same places, only smaller.
-                            final columns = (constraints.maxWidth / 150)
-                                .floor()
-                                .clamp(2, 12);
-                            // Do not filter/build the sidebar when it is closed
-                            // or hidden behind a detail page.
-                            Widget browser() => Focus(
-                              focusNode: _browserRegion,
-                              child: _channelBrowser(sideBySide: sideBySide),
-                            );
-                            // The details of a card the viewer opened take
-                            // the whole screen: the catalogue stood down as
-                            // they were opened, and a series shows its own
-                            // episodes here rather than in the sidebar.
-                            final detail = _detail;
-                            if (detail != null) {
-                              return Focus(
-                                focusNode: _homeRegion,
-                                child: _detailView(
-                                  detail,
-                                  sideBySide: sideBySide,
+        child: _withPlayer(
+          Scaffold(
+            resizeToAvoidBottomInset: _browserOpen,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  if (_busy) const LinearProgressIndicator(minHeight: 2),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final sideBySide = constraints.maxWidth >= 900;
+                        // Sized from the window, not from the pane the
+                        // grid lands in, so showing the browser leaves the
+                        // same tiles in the same places, only smaller.
+                        final columns = (constraints.maxWidth / 150)
+                            .floor()
+                            .clamp(2, 12);
+                        // Do not filter/build the sidebar when it is closed
+                        // or hidden behind a detail page.
+                        Widget browser() => Focus(
+                          focusNode: _browserRegion,
+                          child: _channelBrowser(sideBySide: sideBySide),
+                        );
+                        // The details of a card the viewer opened take
+                        // the whole screen: the catalogue stood down as
+                        // they were opened, and a series shows its own
+                        // episodes here rather than in the sidebar.
+                        final detail = _detail;
+                        if (detail != null) {
+                          return Focus(
+                            focusNode: _homeRegion,
+                            child: _detailView(detail, sideBySide: sideBySide),
+                          );
+                        }
+                        // Nothing imported yet: the heading still carries
+                        // Settings and the + menu, which are the only way
+                        // to a library at all.
+                        if (widget.library.channels.isEmpty) {
+                          return Focus(
+                            focusNode: _homeRegion,
+                            child: Column(
+                              children: [
+                                _homeHeader(),
+                                Expanded(child: _emptyLibrary()),
+                              ],
+                            ),
+                          );
+                        }
+                        if (sideBySide) {
+                          return Row(
+                            children: [
+                              if (_browserOpen) ...[
+                                SizedBox(
+                                  width: constraints.maxWidth >= 1400
+                                      ? 430
+                                      : 370,
+                                  child: browser(),
                                 ),
-                              );
-                            }
-                            // Nothing imported yet: the heading still carries
-                            // Settings and the + menu, which are the only way
-                            // to a library at all.
-                            if (widget.library.channels.isEmpty) {
-                              return Focus(
-                                focusNode: _homeRegion,
-                                child: Column(
+                                const VerticalDivider(width: 1),
+                              ],
+                              Expanded(
+                                child: Focus(
+                                  focusNode: _homeRegion,
+                                  child:
+                                      _browserOpen &&
+                                          _preview != null &&
+                                          _preview!.kind != MediaKind.live
+                                      ? _infoPanel(_preview!)
+                                      : _favoritesHome(columns: columns),
+                                ),
+                              ),
+                            ],
+                          );
+                        }
+                        // The browser covers a phone screen, so it replaces the
+                        // home view rather than squeezing beside it. The
+                        // details of the row the viewer tapped share that
+                        // screen — beside the list in landscape, under it
+                        // in portrait — so the row stays in reach for the
+                        // tap that opens it.
+                        if (_browserOpen) {
+                          final preview = _preview;
+                          if (preview == null ||
+                              preview.kind == MediaKind.live) {
+                            return browser();
+                          }
+                          final panel = _infoPanel(preview);
+                          return constraints.maxWidth >= constraints.maxHeight
+                              ? Row(
                                   children: [
-                                    _homeHeader(),
-                                    Expanded(child: _emptyLibrary()),
-                                  ],
-                                ),
-                              );
-                            }
-                            if (sideBySide) {
-                              return Row(
-                                children: [
-                                  if (_browserOpen) ...[
-                                    SizedBox(
-                                      width: constraints.maxWidth >= 1400
-                                          ? 430
-                                          : 370,
-                                      child: browser(),
-                                    ),
+                                    Expanded(child: browser()),
                                     const VerticalDivider(width: 1),
+                                    Expanded(child: panel),
                                   ],
-                                  Expanded(
-                                    child: Focus(
-                                      focusNode: _homeRegion,
-                                      child:
-                                          _browserOpen &&
-                                              _preview != null &&
-                                              _preview!.kind != MediaKind.live
-                                          ? _infoPanel(_preview!)
-                                          : _favoritesHome(columns: columns),
-                                    ),
-                                  ),
-                                ],
-                              );
-                            }
-                            // The browser covers a phone screen, so it replaces the
-                            // home view rather than squeezing beside it. The
-                            // details of the row the viewer tapped share that
-                            // screen — beside the list in landscape, under it
-                            // in portrait — so the row stays in reach for the
-                            // tap that opens it.
-                            if (_browserOpen) {
-                              final preview = _preview;
-                              if (preview == null ||
-                                  preview.kind == MediaKind.live) {
-                                return browser();
-                              }
-                              final panel = _infoPanel(preview);
-                              return constraints.maxWidth >=
-                                      constraints.maxHeight
-                                  ? Row(
-                                      children: [
-                                        Expanded(child: browser()),
-                                        const VerticalDivider(width: 1),
-                                        Expanded(child: panel),
-                                      ],
-                                    )
-                                  : Column(
-                                      children: [
-                                        Expanded(child: browser()),
-                                        const Divider(height: 1),
-                                        Expanded(child: panel),
-                                      ],
-                                    );
-                            }
-                            return Focus(
-                              focusNode: _homeRegion,
-                              child: _favoritesHome(columns: columns),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
+                                )
+                              : Column(
+                                  children: [
+                                    Expanded(child: browser()),
+                                    const Divider(height: 1),
+                                    Expanded(child: panel),
+                                  ],
+                                );
+                        }
+                        return Focus(
+                          focusNode: _homeRegion,
+                          child: _favoritesHome(columns: columns),
+                        );
+                      },
+                    ),
                   ),
-                ),
+                ],
               ),
+            ),
+          ),
+        ),
       ),
     ),
   );
+
+  /// The screen behind the player, as it was when playback began. While a
+  /// video plays it is the same widget from frame to frame, so nothing the
+  /// player redraws rebuilds it.
+  Widget? _homeBehindPlayer;
+
+  /// Puts the player over [home] rather than in its place. The screen behind
+  /// is kept built while a video plays — hidden, out of reach of focus, its
+  /// animations stopped — so leaving the player only takes the player away.
+  /// Built afresh after every video, it held Back up for over a second on a
+  /// TV stick.
+  Widget _withPlayer(Widget home) {
+    final selected = _selected;
+    final playing = selected != null;
+    if (!playing) _homeBehindPlayer = null;
+    final behind = playing ? (_homeBehindPlayer ??= home) : home;
+    // The player stays where it is once the viewer leaves it, stopped and
+    // hidden, and the next video opens in it. Taking it down destroyed the
+    // native view and released its decoder, which held Back up for over a
+    // second on a TV stick.
+    final player = selected ?? _keptPlayer;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(
+          offstage: playing,
+          child: ExcludeFocus(
+            excluding: playing,
+            child: TickerMode(enabled: !playing, child: behind),
+          ),
+        ),
+        if (player != null)
+          Offstage(
+            offstage: !playing,
+            child: ExcludeFocus(
+              excluding: !playing,
+              child: TickerMode(
+                enabled: playing,
+                child: Scaffold(
+                  backgroundColor: Colors.black,
+                  body: _fullscreenPlayer(player, active: playing),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// What the player last played, kept with the player after the viewer
+  /// leaves it.
+  Channel? _keptPlayer;
 
   /// The home screen: rows of cards, in the order they are most likely to be
   /// wanted.
@@ -5599,8 +5769,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Playback fills the screen on every platform. The controls sit over the
   /// video so nothing shrinks the picture, and Back closes the player.
-  Widget _fullscreenPlayer() {
-    final channel = _selected!;
+  Widget _fullscreenPlayer(Channel channel, {required bool active}) {
     // Favouriting an episode favourites its whole series.
     final favoriteTarget = _selectedSeries ?? channel;
     final favorite = widget.library.isFavorite(favoriteTarget.url);
@@ -5611,17 +5780,21 @@ class _HomeScreenState extends State<HomeScreen> {
       // buttons.
       skipTraversal: true,
       onKeyEvent: (node, event) {
-        if (event is! KeyDownEvent) return KeyEventResult.ignored;
         final key = event.logicalKey;
-        // Back always leaves the player, even with the controls hidden. A
-        // press that appears to do nothing invites a second one, which used
-        // to fall through to the screen behind and close the browser.
+        // Back puts the controls away, or leaves the player when they are
+        // already away. The release is claimed too: Android turns a Back
+        // release nobody claimed into a second Back of its own, which closed
+        // the player a moment after the press had only put the controls away.
         if (key == LogicalKeyboardKey.escape ||
             key == LogicalKeyboardKey.goBack ||
             key == LogicalKeyboardKey.browserBack) {
-          _handleBack();
+          if (event is KeyDownEvent) {
+            _claimBackRelease = true;
+            _handleBack();
+          }
           return KeyEventResult.handled;
         }
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
         // OK on a failed stream tries it again, wherever focus happens to be.
         if (_playerError &&
             (key == LogicalKeyboardKey.enter ||
@@ -5679,13 +5852,23 @@ class _HomeScreenState extends State<HomeScreen> {
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: () => _controlsVisible ? _hideControls() : _showControls(),
-          child: _playerLayers(channel, favoriteTarget, favorite),
+          child: _playerLayers(
+            channel,
+            favoriteTarget,
+            favorite,
+            active: active,
+          ),
         ),
       ),
     );
   }
 
-  Widget _playerLayers(Channel channel, Channel favoriteTarget, bool favorite) {
+  Widget _playerLayers(
+    Channel channel,
+    Channel favoriteTarget,
+    bool favorite, {
+    required bool active,
+  }) {
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -5728,6 +5911,7 @@ class _HomeScreenState extends State<HomeScreen> {
               subtitlePreferences: widget.library.subtitlePreferencesFor(
                 _selectedSeries?.url ?? channel.url,
               ),
+              active: active,
             );
             final build = widget.playbackBuilder;
             return build != null
@@ -5742,6 +5926,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     controller: request.controller,
                     matchDisplay: request.matchDisplay,
                     subtitlePreferences: request.subtitlePreferences,
+                    active: active,
                   );
           },
         ),
@@ -5774,7 +5959,14 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(20, 24, 12, 6),
                         child: AnimatedBuilder(
-                          animation: _playbackController,
+                          // Only while it can be seen. The clock changes every
+                          // second, and on Android every frame drawn over the
+                          // video is drawn on the thread that delivers the
+                          // remote's keys: a bar redrawn behind a clear picture
+                          // is what kept Back waiting.
+                          animation: _controlsVisible
+                              ? _playbackController
+                              : const AlwaysStoppedAnimation<double>(0),
                           builder: (context, _) => Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [

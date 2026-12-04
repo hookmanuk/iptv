@@ -107,6 +107,28 @@ void main() {
       expect(library.progressFor(film.url)!.position, minute * 40);
     });
 
+    test('playback is written every so often, and as it stops', () async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      final library = Library(preferences);
+      await library.replace(catalogue, 'example.com', account: alice);
+      int? stored() {
+        final saved = preferences.getString('u.alice.progress.v1');
+        if (saved == null) return null;
+        return (jsonDecode(saved) as Map)[film.url]?['position'] as int?;
+      }
+
+      await library.recordProgress(film.url, minute, hour);
+      expect(stored(), minute.inMilliseconds);
+      // Moments later: kept at once, but not yet written out.
+      await library.recordProgress(film.url, minute * 2, hour);
+      expect(library.progressFor(film.url)!.position, minute * 2);
+      expect(stored(), minute.inMilliseconds);
+
+      await library.flushProgress();
+      expect(stored(), (minute * 2).inMilliseconds);
+    });
+
     test('a refresh as the same login keeps its history in place', () async {
       SharedPreferences.setMockInitialValues({});
       final library = Library(await SharedPreferences.getInstance());

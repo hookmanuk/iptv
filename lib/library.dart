@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
@@ -360,6 +361,10 @@ class Library extends ChangeNotifier {
   /// Makes [username] the current user, or nobody for an M3U or direct-stream
   /// library, and loads what is kept for them.
   Future<void> _useUser(String? username) {
+    // What the last user was watching is theirs: written under their keys
+    // before the keys move on.
+    unawaited(flushProgress().catchError((Object _) {}));
+    _playbackSavedAt = null;
     if (username != null && !_legacyAdopted) {
       final adoption = _adoptLegacyData(username);
       _pendingAdoption = adoption.catchError((Object _) {});
@@ -983,8 +988,24 @@ class Library extends ChangeNotifier {
     return _setProgress(
       url,
       WatchProgress(position: position, duration: duration, at: clock()),
+      playing: true,
     );
   }
+
+  /// Playback reports where it has got to every few seconds, and each save
+  /// writes out everything ever watched. While something plays its position
+  /// is kept at once, but written at most this often; [flushProgress] writes
+  /// the rest as it stops.
+  static const progressSaveInterval = Duration(seconds: 15);
+
+  /// When playback last had its position written. Only playback's own saves
+  /// count: the first report of a stream is written at once.
+  DateTime? _playbackSavedAt;
+  bool _progressUnsaved = false;
+
+  /// Writes any position recorded during playback and not yet saved.
+  Future<void> flushProgress() =>
+      _progressUnsaved ? _saveProgress() : Future.value();
 
   /// Marks several items at once, for "mark all up to here".
   Future<void> markManyWatched(Iterable<String> urls) {
@@ -1388,11 +1409,13 @@ class Library extends ChangeNotifier {
   }
 
   /// [notify] is left off for the steady stream of position updates during
-  /// playback, which nothing on screen is showing at the time.
+  /// playback, which nothing on screen is showing at the time, and [playing]
+  /// marks that stream, whose saves are spaced out.
   Future<void> _setProgress(
     String url,
     WatchProgress progress, {
     bool notify = false,
+    bool playing = false,
   }) {
     // Re-inserting keeps the map ordered by how recently each item was seen,
     // so the oldest entries are the ones dropped.
@@ -1409,10 +1432,20 @@ class Library extends ChangeNotifier {
     } else {
       _revision++;
     }
+    if (playing) {
+      final now = DateTime.now();
+      final saved = _playbackSavedAt;
+      if (saved != null && now.difference(saved) < progressSaveInterval) {
+        _progressUnsaved = true;
+        return Future.value();
+      }
+      _playbackSavedAt = now;
+    }
     return _saveProgress();
   }
 
   Future<void> _saveProgress() {
+    _progressUnsaved = false;
     final key = _userKey(_progressKey);
     final payload = jsonEncode({
       for (final entry in _progress.entries) entry.key: entry.value.toJson(),

@@ -216,8 +216,15 @@ class Playback extends StatefulWidget {
     this.controller,
     this.matchDisplay,
     this.subtitlePreferences = const SubtitlePreferences(),
+    this.active = true,
   });
   final Channel channel;
+
+  /// False once the viewer has left the player. The player is then kept,
+  /// hidden and stopped, rather than taken down: destroying the native view
+  /// and releasing its decoder held the screen up for over a second on a TV
+  /// stick. Made active again, it opens whatever [channel] is by then.
+  final bool active;
 
   /// Changing this reopens the stream. It lets the screen around the player
   /// offer retry to a remote, which cannot reach the button on the overlay.
@@ -327,6 +334,7 @@ class _AndroidPlaybackState extends State<Playback> {
     _player.addControlListener(_onControl);
     _subscriptions.addAll([
       _player.positionStream.listen((position) {
+        if (!widget.active) return;
         if (position > Duration.zero) _markStarted();
         if (position != _position) {
           _recovery.progress();
@@ -340,6 +348,7 @@ class _AndroidPlaybackState extends State<Playback> {
         }
       }),
       _player.durationStream.listen((duration) {
+        if (!widget.active) return;
         _duration = duration;
         widget.controller?.reportPosition(_position, _duration);
       }),
@@ -360,6 +369,15 @@ class _AndroidPlaybackState extends State<Playback> {
   @override
   void didUpdateWidget(covariant Playback oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.active) {
+      if (oldWidget.active) _deactivate(oldWidget);
+      return;
+    }
+    if (!oldWidget.active) {
+      _bindController();
+      unawaited(_open());
+      return;
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.unbind();
       _bindController();
@@ -382,7 +400,27 @@ class _AndroidPlaybackState extends State<Playback> {
     }
   }
 
+  /// Stops the stream and lets go of it, keeping the player for the next
+  /// one; [from] is the player as it was while it played, which has where
+  /// the viewer got to reported to it.
+  void _deactivate(Playback from) {
+    if (_duration > Duration.zero && _position > Duration.zero) {
+      from.onProgress?.call(_position, _duration);
+    }
+    // The menus are drawn at whatever rate the display prefers.
+    unawaited(SystemChannel.clearFrameRate());
+    _graceTimer?.cancel();
+    _graceTimer = null;
+    _pendingError = null;
+    _recovery.stop();
+    _openGeneration++;
+    from.controller?.unbind();
+    unawaited(_player.stop());
+  }
+
   void _onActivity(PlayerActivityEvent event) {
+    // A stopped player has nothing to say until it is opened again.
+    if (!widget.active) return;
     switch (event.state) {
       case PlayerActivityState.playing:
         widget.controller?.update(isPlaying: true);
@@ -425,6 +463,7 @@ class _AndroidPlaybackState extends State<Playback> {
   }
 
   void _onControl(PlayerControlEvent event) {
+    if (!widget.active) return;
     if (event.state == PlayerControlState.subtitleTrackChanged) {
       unawaited(_refreshSubtitles());
     }
@@ -483,7 +522,7 @@ class _AndroidPlaybackState extends State<Playback> {
   }
 
   void _reportError([String? message]) {
-    if (!mounted) return;
+    if (!mounted || !widget.active) return;
     if (_started) {
       _recovery.stalled();
       return;
@@ -722,13 +761,15 @@ class _AndroidPlaybackState extends State<Playback> {
 
   @override
   void dispose() {
-    _publishProgress();
-    // The menus are drawn at whatever rate the display prefers.
-    unawaited(SystemChannel.clearFrameRate());
+    if (widget.active) {
+      _publishProgress();
+      // The menus are drawn at whatever rate the display prefers.
+      unawaited(SystemChannel.clearFrameRate());
+      widget.controller?.unbind();
+    }
     _graceTimer?.cancel();
     _recovery.stop();
     _openGeneration++;
-    widget.controller?.unbind();
     _player.removeActivityListener(_onActivity);
     _player.removeControlListener(_onControl);
     for (final subscription in _subscriptions) {
@@ -852,6 +893,7 @@ class _PlaybackState extends State<Playback> {
     );
     _subscriptions.addAll([
       _player.stream.playing.listen((playing) {
+        if (!widget.active) return;
         widget.controller?.update(isPlaying: playing);
         if (playing) {
           _recovery.playing();
@@ -881,10 +923,12 @@ class _PlaybackState extends State<Playback> {
       ),
       _player.stream.error.listen((_) => _reportError()),
       _player.stream.completed.listen((completed) {
+        if (!widget.active) return;
         // A live stream's stall is already answered by the playing stream.
         if (completed && _duration > Duration.zero) _finished();
       }),
       _player.stream.position.listen((position) {
+        if (!widget.active) return;
         if (position > Duration.zero) _markStarted();
         if (position != _position) {
           _recovery.progress();
@@ -898,6 +942,7 @@ class _PlaybackState extends State<Playback> {
         }
       }),
       _player.stream.duration.listen((duration) {
+        if (!widget.active) return;
         _duration = duration;
         widget.controller?.reportPosition(_position, _duration);
         final seek = _pendingSeek;
@@ -908,11 +953,13 @@ class _PlaybackState extends State<Playback> {
         }
       }),
       _player.stream.videoParams.listen((params) {
+        if (!widget.active) return;
         if (params.w != null && params.h != null) _markStarted();
       }),
       // Buffering that has finished means data arrived and playback ran, which
       // some live streams show before they report a position.
       _player.stream.buffering.listen((buffering) {
+        if (!widget.active) return;
         if (buffering) {
           _buffered = true;
           if (_started) _recovery.stalled();
@@ -928,6 +975,15 @@ class _PlaybackState extends State<Playback> {
   @override
   void didUpdateWidget(covariant Playback oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.active) {
+      if (oldWidget.active) _deactivate(oldWidget);
+      return;
+    }
+    if (!oldWidget.active) {
+      _bind();
+      unawaited(_open());
+      return;
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.unbind();
       widget.controller?.bind(
@@ -944,6 +1000,31 @@ class _PlaybackState extends State<Playback> {
         oldWidget.retryToken != widget.retryToken) {
       unawaited(_open());
     }
+  }
+
+  void _bind() => widget.controller?.bind(
+    togglePlayback: _togglePlayback,
+    seekBy: _seekBy,
+    seekTo: _seekTo,
+    toggleSubtitles: _toggleSubtitles,
+    selectSubtitle: _selectSubtitle,
+    setSubtitleAppearance: (_, _) async {},
+  );
+
+  /// Stops the stream and keeps the player for the next one; [from] is the
+  /// player as it was while it played.
+  void _deactivate(Playback from) {
+    if (_duration > Duration.zero && _position > Duration.zero) {
+      from.onProgress?.call(_position, _duration);
+    }
+    unawaited(SystemChannel.clearFrameRate());
+    _graceTimer?.cancel();
+    _graceTimer = null;
+    _pendingError = null;
+    _recovery.stop();
+    _openGeneration++;
+    from.controller?.unbind();
+    unawaited(_player.stop());
   }
 
   /// Shows or clears the failure overlay, telling the screen around the player
@@ -987,7 +1068,7 @@ class _PlaybackState extends State<Playback> {
   /// Records a failure without showing it yet. Only if the grace period ends
   /// with nothing playing is it treated as a genuine failure.
   void _reportError([String? message]) {
-    if (!mounted) return;
+    if (!mounted || !widget.active) return;
     if (_started) {
       _recovery.stalled();
       return;
@@ -1133,14 +1214,16 @@ class _PlaybackState extends State<Playback> {
 
   @override
   void dispose() {
-    // Capture where the viewer actually stopped.
-    _publishProgress();
-    // The menus are drawn at whatever rate the display prefers.
-    unawaited(SystemChannel.clearFrameRate());
+    if (widget.active) {
+      // Capture where the viewer actually stopped.
+      _publishProgress();
+      // The menus are drawn at whatever rate the display prefers.
+      unawaited(SystemChannel.clearFrameRate());
+      widget.controller?.unbind();
+    }
     _graceTimer?.cancel();
     _recovery.stop();
     _openGeneration++;
-    widget.controller?.unbind();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }

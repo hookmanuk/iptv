@@ -71,7 +71,7 @@ Once reorder mode is on, it works from every input:
 | Touch | Drag a tile onto another, or tap the **‹ ›** buttons on each tile. |
 | Mouse | The same drag and the same **‹ ›** buttons. |
 
-Up and down move a tile by a whole row. The order is saved as you go; **Done** or Back leaves reorder mode before Back closes the app. Dragging is only armed inside reorder mode, so a long press elsewhere always means the menu.
+Up and down move a tile by a whole row. The order is saved as you go; **Done** or Back leaves reorder mode before Back can close the app. On the home screen it takes four Backs, each within three seconds of the last, to ask about leaving the app, so a stray press or a remote's Back pressed out of habit asks nothing. Dragging is only armed inside reorder mode, so a long press elsewhere always means the menu.
 
 Films and series can be favourited alongside channels, and a small badge marks which tiles are which. A favourited series opens its episode list rather than playing, and its tile shows how far through it you are — `3/6 watched` — for any series you have opened at least once.
 
@@ -135,7 +135,13 @@ Each episode row shows a progress bar, and finished ones a tick. An episode's me
 
 ### The player
 
-Playback is always fullscreen, on every platform. The controls fade out after four seconds and come back on any key, tap or pointer movement; the first press after they fade only brings them back, so nothing is triggered by accident. Escape or Back closes the player straight away, faded controls or not — a Back that appears to do nothing invites a second press, which would land on the screen behind.
+Playback is always fullscreen, on every platform. The controls fade out after four seconds and come back on any key, tap or pointer movement; the first press after they fade only brings them back, so nothing is triggered by accident. With the controls up, Escape or Back puts them away; with the picture clear, it closes the player straight away. A failed stream keeps its controls up, so there Back closes the player at once.
+
+Android sends Back twice: once as the key is pressed, and again, as a Back of its own, when a release nobody claimed reaches it. The player claims the release, so one press is one Back. Left unclaimed, the second arrived after the player had closed and took the viewer out of the series they had just returned to, into the whole TV catalogue.
+
+Leaving the player does not take it down. The stream is stopped and let go of — the provider's connection and the decoder with it — and the player is hidden where it is, with the screen behind it, which was kept built all along; the next video opens in the same player. Destroying the native view and releasing its decoder made Android's main thread wait on the codec, which held Back up for over a second on a Fire TV. The local `better_native_video_player` has a `stop` for this: unlike a pause, it closes the stream, which a provider allowing one connection at a time needs before the next channel can open.
+
+Nothing is drawn over the picture while it is clear: on Android the video is a native surface, and every frame Flutter draws over it is drawn on the thread that delivers the remote's keys, so the hidden bar is not rebuilt as the clock moves. For the same reason nothing is synced while something plays, and the position is written at most every fifteen seconds while it plays and once more as it stops, or as the app goes into the background.
 
 A progress bar sits above the buttons, with the time elapsed on its left and the time left to run — as `-1:26:55` — on its right. It follows the player's own position, so it keeps its own clock rather than the five-second one the library's resume point is saved on. A live stream reports no length, so it carries no bar.
 

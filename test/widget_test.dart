@@ -509,13 +509,19 @@ void main() {
               find.byWidgetPredicate((widget) => widget is PopScope),
             )
             .onPopInvokedWithResult!;
-        if (systemBack) {
-          await tester.binding.handlePopRoute();
-        } else {
-          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        // With the controls up, Back only puts them away; the next leaves.
+        for (var press = 0; press < 2; press++) {
+          if (systemBack) {
+            await tester.binding.handlePopRoute();
+          } else {
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          }
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const Key('test-player')),
+            press == 0 ? findsOneWidget : findsNothing,
+          );
         }
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('test-player')), findsNothing);
         expect(find.text('Exit IPTV?'), findsNothing);
         expect(find.byKey(const Key('browser-toggle')), findsOneWidget);
 
@@ -528,9 +534,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Exit IPTV?'), findsNothing);
 
-        // A new Back from the actual homepage is allowed to ask about exit.
-        await tester.binding.handlePopRoute();
-        await tester.pumpAndSettle();
+        // New Backs from the actual homepage are allowed to ask about exit.
+        for (var press = 0; press < 4; press++) {
+          await tester.binding.handlePopRoute();
+          await tester.pumpAndSettle();
+        }
         expect(find.text('Exit IPTV?'), findsOneWidget);
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
@@ -538,11 +546,19 @@ void main() {
     );
   }
 
-  testWidgets('Back on the home screen asks before exiting', (tester) async {
+  testWidgets('it takes four Backs on the home screen to ask about exiting', (
+    tester,
+  ) async {
     final store = await library();
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
 
+    // Stray presses, or a remote's Back pressed out of habit, ask nothing.
+    for (var press = 0; press < 3; press++) {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Exit IPTV?'), findsNothing);
+    }
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Exit IPTV?'), findsOneWidget);

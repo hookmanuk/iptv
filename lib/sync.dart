@@ -242,13 +242,16 @@ final _safeFile = RegExp(r'^[A-Za-z0-9._:-]+(/[A-Za-z0-9._:-]+)*$');
 
 /// Keeps a [Library]'s progress and favourites in step with the viewer's
 /// other devices.
-class LibrarySync extends ChangeNotifier implements SyncedChanges {
+class LibrarySync extends ChangeNotifier
+    with WidgetsBindingObserver
+    implements SyncedChanges {
   LibrarySync(
     this.library, {
     required this.api,
     this.pushDelay = const Duration(seconds: 30),
     this.pullEvery = const Duration(minutes: 10),
     this.retryAfter = const Duration(minutes: 2),
+    this.afterPlayback = const Duration(seconds: 5),
     DateTime Function()? clock,
   }) : clock = clock ?? DateTime.now;
 
@@ -264,7 +267,35 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   /// the only time something worth knowing has happened elsewhere.
   final Duration pullEvery;
   final Duration retryAfter;
+
+  /// How long after playback stops before syncing, so that the screen
+  /// behind the player has drawn and settled first.
+  final Duration afterPlayback;
   final DateTime Function() clock;
+
+  bool _playing = false;
+  Timer? _afterPlaybackTimer;
+
+  /// Whether something is playing. Nothing is synced while it is: on a TV
+  /// stick the remote has to be answered at once, and the one thing playback
+  /// changes, progress, is sent as soon as it stops.
+  bool get playing => _playing;
+  set playing(bool value) {
+    if (_playing == value) return;
+    _playing = value;
+    _afterPlaybackTimer?.cancel();
+    _afterPlaybackTimer = value
+        ? null
+        : Timer(afterPlayback, () {
+            _afterPlaybackTimer = null;
+            unawaited(syncNow());
+          });
+  }
+
+  /// What this device has pushed and not yet seen come back, by record id.
+  /// A pull returns this device's own changes along with everyone else's,
+  /// and taking them in again would only repeat what is already here.
+  final Map<String, int> _echoes = {};
 
   /// When this device last finished a sync, this session.
   DateTime? lastSynced;
@@ -288,7 +319,8 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
   Timer? _pushTimer;
   Timer? _pullTimer;
   Timer? _retryTimer;
-  AppLifecycleListener? _lifecycle;
+  bool _watchingLifecycle = false;
+  bool _inBackground = false;
   Future<void>? _running;
   bool _again = false;
 
@@ -297,14 +329,12 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
     library.syncedChanges = this;
     library.addListener(_libraryChanged);
     if (watchLifecycle) {
-      // Coming back is when another device's changes are most likely to be
-      // waiting; going away is the last chance to send this one's.
-      _lifecycle = AppLifecycleListener(
-        onResume: () => unawaited(syncNow()),
-        onHide: () => unawaited(syncNow()),
-      );
+      _watchingLifecycle = true;
+      WidgetsBinding.instance.addObserver(this);
     }
-    _pullTimer = Timer.periodic(pullEvery, (_) => unawaited(syncNow()));
+    _pullTimer = Timer.periodic(pullEvery, (_) {
+      if (!_playing) unawaited(syncNow());
+    });
     unawaited(syncNow());
   }
 
@@ -313,10 +343,26 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
     _pushTimer?.cancel();
     _pullTimer?.cancel();
     _retryTimer?.cancel();
-    _lifecycle?.dispose();
+    _afterPlaybackTimer?.cancel();
+    if (_watchingLifecycle) WidgetsBinding.instance.removeObserver(this);
     library.removeListener(_libraryChanged);
     if (identical(library.syncedChanges, this)) library.syncedChanges = null;
     super.dispose();
+  }
+
+  /// Coming back is when another device's changes are most likely to be
+  /// waiting; going away is the last chance to send this one's. A plain
+  /// observer rather than an [AppLifecycleListener], which asserts on the
+  /// order states arrive in, and some hosts skip states.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final background =
+        state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
+    if (background == _inBackground) return;
+    if (background || state == AppLifecycleState.resumed) {
+      _inBackground = background;
+      unawaited(syncNow());
+    }
   }
 
   /// A different login is a different user, whose changes are fetched now.
@@ -544,7 +590,8 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
     _saveOutbox(user);
     _pushTimer ??= Timer(pushDelay, () {
       _pushTimer = null;
-      unawaited(syncNow());
+      // Sent as playback stops, if it is under way.
+      if (!_playing) unawaited(syncNow());
     });
   }
 
@@ -803,6 +850,9 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
       batch = [];
       size = 0;
       await _pushAccepted(token, user, sending);
+      for (final record in sending) {
+        _echoes[record.id] = record.updatedAt;
+      }
       sent?.call(sending);
     }
 
@@ -856,6 +906,8 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
     } while (page != null);
     await _apply(records, account);
     await library.preferences.setInt(cursorKey, cursor);
+    // Everything pushed before this pull has come back in it.
+    _echoes.clear();
   }
 
   Future<void> _apply(List<SyncRecord> records, XtreamAccount account) async {
@@ -915,6 +967,7 @@ class LibrarySync extends ChangeNotifier implements SyncedChanges {
     final subtitles = <String, SubtitlePreferences>{};
     final settings = <String, Object?>{};
     for (final record in records) {
+      if (_echoes[record.id] == record.updatedAt) continue;
       // A change made here and not yet sent is newer than one being taken.
       final waiting = _outbox[record.id];
       if (waiting != null && waiting.updatedAt >= record.updatedAt) continue;
