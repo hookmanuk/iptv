@@ -1,0 +1,51 @@
+name: macOS build
+
+# Run by hand from the Actions tab: macOS minutes count ten times against the
+# free allowance, so a build is made when one is wanted rather than per push.
+on:
+  workflow_dispatch:
+
+# Creating a release and attaching the app to it.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.41.6
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - run: flutter test
+
+      - run: flutter build macos --release
+
+      # ditto keeps the bundle's symlinks and permissions, which a plain zip
+      # breaks, leaving an app that will not open.
+      - name: Package
+        run: |
+          version=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          ditto -c -k --keepParent build/macos/Build/Products/Release/IPTV.app "IPTV-macos-$version.zip"
+
+      # Kept for good on the version's release. Building the same version again
+      # replaces its Mac download rather than failing.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION"
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            jq -r '.notes // ""' release/version.json > notes.txt
+            gh release create "$tag" --target "$GITHUB_SHA" \
+              --title "IPTV $VERSION" --notes-file notes.txt
+          fi
+          gh release upload "$tag" "IPTV-macos-$VERSION.zip" --clobber

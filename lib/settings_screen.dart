@@ -630,8 +630,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                 key: const Key('update-status'),
                 switch ((canUpdate, _check)) {
                   (false, _) =>
-                    'Updates are published as an Android package. On Windows, '
-                        'replace the installed folder with a new build.',
+                    'Updates are published as an Android package. On a '
+                        'computer, replace the installed app with a new build.',
                   (_, _Check.checking) => 'Checking for updates...',
                   (_, _Check.available) =>
                     'Version ${_latest!.version} is available.',

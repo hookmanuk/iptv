@@ -1,5 +1,5 @@
 name: iptv
-description: A personal IPTV player for Windows and Android.
+description: A personal IPTV player for Android, Windows and macOS.
 publish_to: none
 # Bump on every change so a build can be told apart from the one before it,
 # and keep release/version.json in step - a test checks that they match.

@@ -518,7 +518,7 @@ void main() {
           .onPressed,
       isNull,
     );
-    expect(find.textContaining('replace the installed folder'), findsOneWidget);
+    expect(find.textContaining('replace the installed app'), findsOneWidget);
   });
 
   testWidgets('the newest published version is offered', (tester) async {
