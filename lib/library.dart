@@ -14,10 +14,10 @@ import 'xtream_api.dart';
 /// a series moves on to the next episode.
 const watchedFraction = 0.9;
 
-/// How much of an item must be seen before it counts as started, and so before
-/// the In Progress category offers to carry on with it. Below this a viewer
-/// has seen a title card and changed their mind.
-const startedFraction = 0.05;
+/// How long an item must be watched before it counts as started, and so
+/// before the In Progress category offers to carry on with it. Less than this
+/// is a title card and a change of mind.
+const startedPosition = Duration(minutes: 1);
 
 /// How far through an item the viewer got.
 class WatchProgress {
@@ -38,6 +38,10 @@ class WatchProgress {
       : (position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0);
 
   bool get watched => fraction >= watchedFraction;
+
+  /// Watched for more than [startedPosition] and not yet finished: what the
+  /// In Progress queue carries on with.
+  bool get started => position > startedPosition && !watched;
 
   /// True once enough has been seen to be worth offering to resume, but not so
   /// much that the item counts as finished.
@@ -780,7 +784,7 @@ class Library extends ChangeNotifier {
 
   WatchProgress? progressFor(String url) => _progress[url];
 
-  /// Films and episodes left part-way through: past [startedFraction] and not
+  /// Films and episodes left part-way through: past [startedPosition] and not
   /// yet watched. Most recently watched first, since that is the one most
   /// likely to be carried on with.
   ///
@@ -940,10 +944,7 @@ class Library extends ChangeNotifier {
       );
 
   bool _partWatched(String url) {
-    final progress = _progress[url];
-    return progress != null &&
-        progress.fraction > startedFraction &&
-        !progress.watched;
+    return _progress[url]?.started ?? false;
   }
 
   /// The series an episode came out of, where the episode belongs to one that
@@ -1843,6 +1844,26 @@ class Library extends ChangeNotifier {
     final kept = imported.map((channel) => channel.url).toSet();
     _setFavorites(favorites.where(kept.contains));
     return Future.wait([switched, _save()]);
+  }
+
+  /// Signs this device out of the current Xtream login and forgets all that
+  /// was kept here for it: the login, the catalogue, and what was watched,
+  /// starred and chosen under it, along with what was synced of it. Whatever
+  /// reached the sync service stays there, so signing in again brings it back.
+  /// Device-wide things — artwork, TMDB caches, refresh rates — are kept.
+  Future<void> deleteAccount() async {
+    final user = account?.username;
+    await flushProgress().catchError((Object _) {});
+    await replace(const [], 'My library');
+    if (user == null) return;
+    await _pendingAdoption;
+    final prefix = _prefixFor(user);
+    final keys = preferences.getKeys().where((key) => key.startsWith(prefix));
+    for (final key in keys.toList()) {
+      if (!await preferences.remove(key)) {
+        throw StateError('Could not remove everything saved for $user.');
+      }
+    }
   }
 
   Future<void> add(Channel channel) {

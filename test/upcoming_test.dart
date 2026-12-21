@@ -307,12 +307,12 @@ void main() {
     await tester.pumpAndSettle();
 
     // Below the In Progress threshold it remains Upcoming.
-    reportProgress(const Duration(minutes: 4), const Duration(minutes: 100));
+    reportProgress(const Duration(seconds: 50), const Duration(minutes: 100));
     await tester.pump();
     expect(library.upcoming, hasLength(1));
 
     // Crossing the same threshold that creates In Progress removes it.
-    reportProgress(const Duration(minutes: 6), const Duration(minutes: 100));
+    reportProgress(const Duration(minutes: 2), const Duration(minutes: 100));
     await tester.pump();
     expect(library.upcoming, isEmpty);
     expect(library.hasSeriesProgress(available.url), isTrue);

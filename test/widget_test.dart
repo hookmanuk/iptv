@@ -535,7 +535,7 @@ void main() {
         expect(find.text('Exit IPTV?'), findsNothing);
 
         // New Backs from the actual homepage are allowed to ask about exit.
-        for (var press = 0; press < 4; press++) {
+        for (var press = 0; press < 2; press++) {
           await tester.binding.handlePopRoute();
           await tester.pumpAndSettle();
         }
@@ -546,19 +546,20 @@ void main() {
     );
   }
 
-  testWidgets('it takes four Backs on the home screen to ask about exiting', (
+  testWidgets('it takes two Backs on the home screen to ask about exiting', (
     tester,
   ) async {
     final store = await library();
     await tester.pumpWidget(IptvApp(library: store));
     await tester.pumpAndSettle();
+    // An empty library opens on the login, put aside before any Back.
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
 
-    // Stray presses, or a remote's Back pressed out of habit, ask nothing.
-    for (var press = 0; press < 3; press++) {
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(find.text('Exit IPTV?'), findsNothing);
-    }
+    // A stray press, or a remote's Back pressed out of habit, asks nothing.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Exit IPTV?'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('Exit IPTV?'), findsOneWidget);

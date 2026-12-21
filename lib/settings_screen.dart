@@ -112,6 +112,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   double _progress = 0;
   String? _message;
   bool _cancelRequested = false;
+  bool _deleting = false;
+  String? _deleteError;
 
   /// The downloaded package, kept while the viewer is away granting the
   /// permission that will let it be installed.
@@ -315,6 +317,40 @@ class _SettingsScreenState extends State<SettingsScreen>
           : SystemChannel.setRefreshRate(value),
     );
     setState(() {});
+  }
+
+  /// Asks first, since what this device holds of the login goes for good.
+  /// What has not reached the sync service yet is sent before it goes, so
+  /// that signing in again brings back everything.
+  Future<void> _deleteAccount() async {
+    final user = widget.library.account?.username;
+    if (user == null || _deleting) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => _ConfirmDeleteAccount(user: user),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _deleting = true;
+      _deleteError = null;
+    });
+    try {
+      if (widget.sync case final sync? when sync.available) {
+        await sync
+            .syncNow()
+            .timeout(const Duration(seconds: 15))
+            .catchError((Object _) {});
+      }
+      await widget.library.deleteAccount();
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _deleting = false;
+          _deleteError = 'Could not delete the account. Please try again.';
+        });
+      }
+    }
   }
 
   void _cancel() {
@@ -657,6 +693,25 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                 ),
               ],
+              if (widget.library.account case final account?) ...[
+                const Divider(height: 24),
+                Text(
+                  'Signed in as ${account.username}. Deleting the account '
+                  'signs this device out and removes its saved login, '
+                  'channels and history.',
+                  style: const TextStyle(color: Colors.white70, height: 1.4),
+                ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                  key: const Key('delete-account'),
+                  style: TextButton.styleFrom(foregroundColor: colors.error),
+                  onPressed: _deleting || busy ? null : _deleteAccount,
+                  icon: const Icon(Icons.delete_outline),
+                  label: Text(_deleting ? 'Deleting...' : 'Delete account'),
+                ),
+                if (_deleteError case final error?)
+                  Text(error, style: TextStyle(color: colors.error)),
+              ],
             ],
           ),
         ),
@@ -712,6 +767,41 @@ class _SettingsScreenState extends State<SettingsScreen>
             onPressed: _canUpdate && !busy ? _download : null,
             child: Text(_stage == _Stage.failed ? 'Try again' : 'Download'),
           ),
+      ],
+    );
+  }
+}
+
+/// Delete account's second thought. Cancel is where the remote starts, so a
+/// press made without looking keeps the account.
+class _ConfirmDeleteAccount extends StatelessWidget {
+  const _ConfirmDeleteAccount({required this.user});
+
+  final String user;
+
+  @override
+  Widget build(BuildContext context) {
+    final error = Theme.of(context).colorScheme.error;
+    return AlertDialog(
+      title: const Text('Delete account?'),
+      content: Text(
+        'This signs $user out of this device and removes the saved login, '
+        'channels, progress, favourites and settings from it. Anything '
+        'already synced comes back if you sign in again.',
+        style: const TextStyle(height: 1.4),
+      ),
+      actions: [
+        TextButton(
+          autofocus: true,
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          key: const Key('confirm-delete-account'),
+          style: TextButton.styleFrom(foregroundColor: error),
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Delete'),
+        ),
       ],
     );
   }

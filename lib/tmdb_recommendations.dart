@@ -237,10 +237,15 @@ class TmdbRecommendations extends ChangeNotifier {
     RecommendationScope scope,
     List<TmdbTrendingItem> recommendations,
   ) async {
+    // Only the catalogue of the kind recommended is looked through, and the
+    // library keeps that list ready: three rows each walking every channel
+    // of every kind, on the thread that draws the screen, held a TV stick up
+    // for seconds whenever something was watched.
+    final ofKind = library.catalogueOfKind(scope.kind);
     final catalogue = [
-      for (final channel in library.channels)
+      for (final channel in ofKind)
         // A cinema cam is too poor a copy to recommend.
-        if (channel.kind == scope.kind && !channel.isCinemaCam)
+        if (!channel.isCinemaCam)
           _CatalogueEntry(
             url: channel.url,
             name: channel.name,
@@ -248,9 +253,6 @@ class TmdbRecommendations extends ChangeNotifier {
             tmdbId: int.tryParse(channel.metadata['tmdbId'] ?? ''),
           ),
     ];
-    final byUrl = {
-      for (final channel in library.channels) channel.url: channel,
-    };
     final today = DateTime.now();
     final request = _MatchRequest(
       catalogue: catalogue,
@@ -259,14 +261,14 @@ class TmdbRecommendations extends ChangeNotifier {
       // been watched or turned down has already had its answer.
       cutoff: DateTime.utc(today.year, today.month, today.day),
       excluded: {
-        for (final channel in library.channels)
+        for (final channel in ofKind)
           if (_watched(channel) || _dismissed(channel)) channel.url,
       },
     );
     final rows = await runner(() => _matchRecommendations(request));
     final ranked = [
       for (final row in rows)
-        if (byUrl[row.url] case final channel?)
+        if (library.channelForUrl(row.url) case final channel?)
           _RecommendationMatch(
             channel: channel,
             date: row.date,

@@ -913,6 +913,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The episode a series should resume from, focused when its list opens.
   final _resumeFocus = FocusNode(debugLabel: 'resume episode');
 
+  /// The episode row [_resumeFocus] belongs to, chosen as the list is shown.
+  String? _resumeFocusUrl;
+
   /// The catalogue's category dropdown. Browse All hands the focus straight
   /// to it: opening the catalogue is asking which part of it to look at, and
   /// this is where that is answered.
@@ -1039,8 +1042,8 @@ class _HomeScreenState extends State<HomeScreen> {
         reveal.then((_) {
           if (!mounted) return;
           final first = _rowFirstCards[key];
-          if (first != null && first.context?.mounted == true) {
-            first.requestFocus();
+          if (_attached(first)) {
+            first!.requestFocus();
           } else {
             _firstFocusable(_rowRegion(key))?.requestFocus();
           }
@@ -1071,8 +1074,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// opts into the TV-style carousel for the rest of that keyboard session.
   bool _desktopArrowCarousel = false;
 
-  bool get _desktopPlatform =>
-      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+  bool get _desktopPlatform => SystemChannel.isDesktop();
 
   void _enableDesktopCarousel() {
     if (_desktopArrowCarousel) return;
@@ -1266,6 +1268,13 @@ class _HomeScreenState extends State<HomeScreen> {
     if (widget.library.loadError != null) {
       _afterFrame(() => _message(widget.library.loadError!));
     }
+    // A first run has nothing to show until the viewer signs in, so it asks
+    // straight away rather than waiting for the + menu to be found.
+    if (widget.library.account == null && widget.library.channels.isEmpty) {
+      _afterFrame(() {
+        if (mounted) unawaited(_importXtream());
+      });
+    }
   }
 
   @override
@@ -1273,6 +1282,7 @@ class _HomeScreenState extends State<HomeScreen> {
     FocusManager.instance.removeListener(_trackFocus);
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     WidgetsBinding.instance.removeObserver(_lifecycle);
+    _recommendationReload?.cancel();
     _search.dispose();
     _homeRegion.dispose();
     _detailRegion.dispose();
@@ -1527,6 +1537,18 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The first control inside [region] that a remote can reach. Walked here
   /// rather than read from traversalDescendants, which is empty for a node
   /// that cannot take the focus itself — which every region here is.
+  /// Whether [node] is in the focus tree now and can take the focus. A node
+  /// a widget has let go of keeps the context it was last given, and that
+  /// can still be mounted — the same card, kept built, now holding another
+  /// node — so being mounted is not enough. Asked to take the focus, such a
+  /// node quietly does nothing: the remote stayed where it was, which is how
+  /// Up from Recently Viewed stopped reaching In Progress.
+  static bool _attached(FocusNode? node) =>
+      node != null &&
+      node.parent != null &&
+      (node.context?.mounted ?? false) &&
+      node.canRequestFocus;
+
   static FocusNode? _firstFocusable(FocusNode region) => region.descendants
       .where((node) => node.canRequestFocus && !node.skipTraversal)
       .firstOrNull;
@@ -1534,16 +1556,25 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Returns focus to where the user left a region, or to a sensible first
   /// control when that is gone.
   void _focusRegion(FocusNode region, FocusNode? last, {FocusNode? preferred}) {
+    // A card's details sit over the home rows rather than in their place, and
+    // the rows kept beneath them cannot take the focus. Asked for the rows
+    // while the details are up — leaving a film played from them, say — it
+    // goes to the details, as it did when the two shared a region. Sent to
+    // the hidden rows, it landed nowhere: the screen looked frozen, and the
+    // next press put the highlight wherever traversal happened to find.
+    if (region == _homeRegion && _detail != null) {
+      region = _detailRegion;
+      last = null;
+      preferred = null;
+    }
     for (final node in [last, preferred]) {
       // A node left behind by a list that has since been rebuilt still holds
       // the context it was given and still answers to canRequestFocus, so it
       // has to be asked whether that context is still in the tree. Without
       // that it takes the request and quietly drops it, stranding the viewer
       // wherever they pressed from — which is what an empty list used to do.
-      if (node != null &&
-          (node.context?.mounted ?? false) &&
-          node.canRequestFocus) {
-        node.requestFocus();
+      if (_attached(node)) {
+        node!.requestFocus();
         return;
       }
     }
@@ -1577,7 +1608,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _afterFrame(() {
       if (!mounted) return;
       if (open) {
-        if (toCategory && _categoryFocus.context?.mounted == true) {
+        if (toCategory && _attached(_categoryFocus)) {
           _categoryFocus.requestFocus();
         } else {
           _focusBrowser();
@@ -1707,15 +1738,14 @@ class _HomeScreenState extends State<HomeScreen> {
     // Live/Movies/TV switch takes the focus instead: a catalogue or a
     // recommendation list with nothing in it still has to be reachable, and
     // picking another one is the way out of it.
-    final preferred = (_firstRowFocus.context?.mounted ?? false)
+    final preferred = _attached(_firstRowFocus)
         ? _firstRowFocus
         : _firstFocusable(_kindSwitchRegion);
     _focusRegion(
       _browserRegion,
-      (_series != null || _archive != null) &&
-              (_episodeReturnFocus.context?.mounted ?? false)
+      (_series != null || _archive != null) && _attached(_episodeReturnFocus)
           ? _episodeReturnFocus
-          : (_browserReturnFocus.context?.mounted ?? false)
+          : _attached(_browserReturnFocus)
           ? _browserReturnFocus
           : _browserLastFocus,
       preferred: preferred,
@@ -1748,6 +1778,9 @@ class _HomeScreenState extends State<HomeScreen> {
     // Watched state only means something for things with a running time.
     final trackable = channel.kind == MediaKind.movie;
     final watched = library.isWatched(channel.url);
+    // Anything begun can be forgotten again, which also takes a film left
+    // part-way through out of In Progress.
+    final begun = library.progressFor(channel.url) != null;
 
     final options = <(String, IconData, VoidCallback)>[
       if (canReorder)
@@ -1770,7 +1803,7 @@ class _HomeScreenState extends State<HomeScreen> {
           Icons.check_circle_rounded,
           () => unawaited(_markWatched(channel, series: favoriteTarget)),
         ),
-      if (trackable && watched)
+      if (trackable && begun)
         (
           'Mark as unwatched',
           Icons.remove_circle_outline_rounded,
@@ -1842,7 +1875,25 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _markWatched(Channel channel, {Channel? series}) async {
     await _persist(widget.library.markWatched(channel.url));
-    _reloadRecommendations();
+    // A film watched leaves the recommendations and seeds new ones. Another
+    // episode of a series already being watched changes neither, unless it
+    // was the last of them.
+    if (series == null || widget.library.isSeriesWatched(series.url)) {
+      _reloadRecommendationsSoon();
+    }
+  }
+
+  Timer? _recommendationReload;
+
+  /// Reloads the recommendations once the screen has settled. Matching them
+  /// against the catalogue is real work on a TV stick, and done as the
+  /// player closed it held Back up.
+  void _reloadRecommendationsSoon() {
+    _recommendationReload?.cancel();
+    _recommendationReload = Timer(const Duration(seconds: 3), () {
+      _recommendationReload = null;
+      if (mounted) _reloadRecommendations();
+    });
   }
 
   /// Marks every episode of [series] watched. A series that has never been
@@ -2260,9 +2311,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (!mounted) return;
         _focusRegion(
           _homeRegion,
-          (_homeReturnFocus.context?.mounted ?? false)
-              ? _homeReturnFocus
-              : _homeLastFocus,
+          _attached(_homeReturnFocus) ? _homeReturnFocus : _homeLastFocus,
           preferred: _firstFavoriteFocus,
         );
       });
@@ -2455,6 +2504,10 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _playerClosedAt = DateTime.now();
     _closeGuard = _backGuard;
+    // Counted again from when the screen behind the player is drawn: a close
+    // that takes a moment must not spend the guard before the viewer has seen
+    // anything, leaving an impatient second press to take them further back.
+    _afterFrame(() => _playerClosedAt = DateTime.now());
     _setImmersive(false);
     unawaited(SystemChannel.keepScreenOn(false));
     // Playback hands the display back to the system as it shuts down, which
@@ -2703,6 +2756,14 @@ class _HomeScreenState extends State<HomeScreen> {
   /// The list is lazy, so the row has to be scrolled into range before it
   /// exists to take focus. A fixed row height makes that offset exact.
   void _revealResumeEpisode(Channel series, int index) {
+    // The row is chosen here and stays chosen. Followed from the resume
+    // index as the list rebuilt, the node changed rows whenever an episode
+    // was marked watched — taking the focus with it, out of the row the
+    // viewer was on and back to wherever it had been before.
+    final episodes = _episodes;
+    if (episodes != null && index < episodes.length) {
+      setState(() => _resumeFocusUrl = episodes[index].url);
+    }
     _afterFrame(() {
       if (!mounted || _series?.url != series.url) return;
       if (_episodeScroll.hasClients) {
@@ -2907,6 +2968,25 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Settings has signed the device out: nothing it showed is left, so the
+  /// screen starts over and asks for a login, as a first run does.
+  void _accountDeleted() {
+    if (!mounted) return;
+    setState(() {
+      _selected = null;
+      _kind = MediaKind.live;
+      _group = _defaultGroup;
+      _closeSeries();
+      _endReorder();
+      _search.clear();
+      _browserOpen = false;
+    });
+    _reloadRecommendations();
+    _afterFrame(() {
+      if (mounted) unawaited(_importXtream());
+    });
+  }
+
   Future<void> _importXtream() async {
     if (_busy) return;
 
@@ -3064,7 +3144,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// A remote's Back is pressed often and without looking, so it takes this
   /// many on the home screen, each soon after the last, to ask about leaving.
-  static const _backsToExit = 4;
+  static const _backsToExit = 2;
   static const _exitPressWindow = Duration(seconds: 3);
   int _exitPresses = 0;
   DateTime? _lastExitPress;
@@ -3220,7 +3300,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         if (detail != null) {
                           main = _behindDetails ??= mainView();
                           _behindDetailsInputs ??= _homeInputs();
-                        } else if (_behindDetails case final kept?) {
+                          _behindDetailsLayout ??= _homeLayout();
+                        } else if (_behindDetails case final kept?
+                            when _behindDetailsLayout == _homeLayout()) {
                           // Back from the details shows the screen kept
                           // beneath them at once. Only a video played from
                           // them changes what it shows — In Progress, a
@@ -3228,14 +3310,19 @@ class _HomeScreenState extends State<HomeScreen> {
                           // date a moment later, rather than holding Back up.
                           main = kept;
                           final stale = _behindDetailsInputs != _homeInputs();
-                          _behindDetails = null;
-                          _behindDetailsInputs = null;
+                          _forgetBehindDetails();
                           if (stale) {
                             _afterFrame(() {
                               if (mounted) setState(() {});
                             });
                           }
                         } else {
+                          // Laid out differently now — leaving an episode
+                          // played from the details opens the catalogue on
+                          // its series — so the kept screen is not what
+                          // belongs here even for a frame: in it there is no
+                          // episode list to scroll to the next episode in.
+                          _forgetBehindDetails();
                           main = mainView();
                         }
                         return Stack(
@@ -3345,6 +3432,31 @@ class _HomeScreenState extends State<HomeScreen> {
   /// What [_behindDetails] was built from, so Back can tell whether it is
   /// still what the screen would show.
   Object? _behindDetailsInputs;
+
+  /// How [_behindDetails] was laid out. Kept contents can be brought up to
+  /// date after they are shown, but a different layout cannot stand in for
+  /// the right one at all.
+  Object? _behindDetailsLayout;
+
+  void _forgetBehindDetails() {
+    _behindDetails = null;
+    _behindDetailsInputs = null;
+    _behindDetailsLayout = null;
+  }
+
+  /// How the screen beneath a card's details is laid out: whether the
+  /// catalogue is beside the rows, and what it and the pane beside it hold.
+  Object _homeLayout() => (
+    _browserOpen,
+    _preview,
+    _reordering,
+    _moving,
+    _homeFilter,
+    _kind,
+    _group,
+    _series,
+    _archive,
+  );
 
   /// Everything the screen beneath a card's details is built from.
   Object _homeInputs() => (
@@ -3825,16 +3937,19 @@ class _HomeScreenState extends State<HomeScreen> {
                         IconButton(
                           key: const Key('settings-button'),
                           tooltip: 'Settings',
-                          onPressed: () => showDialog<void>(
-                            context: context,
-                            builder: (_) => SettingsScreen(
-                              library: library,
-                              sync: widget.sync,
-                              downloader: widget.updateDownloader,
-                              installer: widget.updateInstaller,
-                              checker: widget.releaseChecker,
-                            ),
-                          ),
+                          onPressed: () async {
+                            final deleted = await showDialog<bool>(
+                              context: context,
+                              builder: (_) => SettingsScreen(
+                                library: library,
+                                sync: widget.sync,
+                                downloader: widget.updateDownloader,
+                                installer: widget.updateInstaller,
+                                checker: widget.releaseChecker,
+                              ),
+                            );
+                            if (deleted == true) _accountDeleted();
+                          },
                           style: _headerButton,
                           iconSize: 22,
                           icon: const Icon(Icons.settings_outlined),
@@ -4006,8 +4121,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       row.items.isNotEmpty) {
                     _jumpTo(_rowScrolls[row.title], 0);
                     _afterFrame(() {
-                      if (mounted &&
-                          (_firstUpcomingFocus.context?.mounted ?? false)) {
+                      if (mounted && _attached(_firstUpcomingFocus)) {
                         _firstUpcomingFocus.requestFocus();
                       }
                     });
@@ -5126,7 +5240,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 // The star on an episode acts on the series it belongs to.
                 focusNode: _restoreEpisodeUrl == episode.url
                     ? _episodeReturnFocus
-                    : resume
+                    : _resumeFocusUrl == episode.url
                     ? _resumeFocus
                     : null,
                 onArrowUp: index == 0
@@ -6030,7 +6144,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 }
                 if (!_upcomingClearedForPlayback &&
                     channel.kind != MediaKind.catchup &&
-                    fraction > startedFraction) {
+                    WatchProgress(
+                      position: position,
+                      duration: duration,
+                    ).started) {
                   _upcomingClearedForPlayback = true;
                   _removeStartedUpcoming(_selectedSeries ?? channel);
                 }

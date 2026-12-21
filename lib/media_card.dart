@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -224,6 +226,7 @@ class _MediaCardState extends State<MediaCard> {
   bool _hovering = false;
   String? _certificate;
   bool _expandedArtworkReady = false;
+  Timer? _preloadTimer;
 
   @override
   void initState() {
@@ -254,6 +257,7 @@ class _MediaCardState extends State<MediaCard> {
 
   @override
   void dispose() {
+    _preloadTimer?.cancel();
     widget.details?.removeListener(_onDetails);
     super.dispose();
   }
@@ -269,7 +273,8 @@ class _MediaCardState extends State<MediaCard> {
   void _preload() {
     // Let the current card finish its width transition before decoding the
     // next wide backdrop on a constrained TV device.
-    Future<void>.delayed(const Duration(milliseconds: 260), () {
+    _preloadTimer?.cancel();
+    _preloadTimer = Timer(const Duration(milliseconds: 260), () {
       if (mounted && widget.preload) widget.onPreload?.call(context);
     });
   }
@@ -391,6 +396,10 @@ class _MediaCardState extends State<MediaCard> {
               onLongPress: widget.onMenu,
               onSecondaryTap: widget.onMenu,
               child: Stack(
+                // Named once here, around both the compact and the expanded
+                // content, so an expanded card still showing its compact
+                // underlay is still one card.
+                key: ValueKey('${widget.keyPrefix}-${widget.channel.url}'),
                 fit: StackFit.expand,
                 children: [
                   // The parent row already animates this card's width. Cross-

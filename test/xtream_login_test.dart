@@ -5,6 +5,7 @@ import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
 import 'package:iptv/xtream_api.dart';
+import 'package:iptv/xtream_login_dialog.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -109,7 +110,7 @@ void main() {
             },
       ),
     );
-    await tester.tap(find.text('Xtream Codes login'));
+    // An empty library asks for the login as it opens.
     await tester.pumpAndSettle();
     await fill(tester);
     await tester.tap(find.text('Sign in and import'));
@@ -146,9 +147,8 @@ void main() {
       tester.view.resetDevicePixelRatio();
       await tester.binding.setSurfaceSize(null);
     });
+    // An empty library asks for the login as it opens.
     await tester.pumpWidget(IptvApp(library: await createLibrary()));
-    await tester.ensureVisible(find.text('Xtream Codes login'));
-    await tester.tap(find.text('Xtream Codes login'));
     await tester.pumpAndSettle();
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
     await tester.pumpAndSettle();
@@ -159,5 +159,54 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a first run asks for the login', (tester) async {
+    await tester.pumpWidget(IptvApp(library: await createLibrary()));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('Sign in and import'), findsOneWidget);
+
+    // Cancelled, it stays away until asked for.
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('a library already loaded is not interrupted by the login', (
+    tester,
+  ) async {
+    final library = await createLibrary();
+    await library.replace([
+      const Channel(name: 'One', url: 'https://example.com/1.ts'),
+    ], 'Playlist');
+    await tester.pumpWidget(IptvApp(library: library));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('a default server leaves only the username and password', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: XtreamLoginDialog(server: 'http://provider.example:8080'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final server = tester.widget<EditableText>(
+      find.descendant(
+        of: find.byKey(const Key('xtream-server')),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(server.controller.text, 'http://provider.example:8080');
+    final username = find.descendant(
+      of: find.byKey(const Key('xtream-username')),
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(username).focusNode.hasFocus, isTrue);
   });
 }

@@ -9,6 +9,7 @@ import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
 import 'package:iptv/settings_screen.dart';
 import 'package:iptv/system_channel.dart';
+import 'package:iptv/xtream_api.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -645,6 +646,102 @@ void main() {
         InstallOutcome.failed,
       );
       expect(calls, isEmpty);
+    });
+  });
+
+  group('delete account', () {
+    const account = XtreamAccount(
+      server: 'https://example.com/',
+      username: 'user',
+      password: 'pass',
+    );
+    const news = Channel(name: 'News', url: 'https://example.com/live/1.ts');
+
+    Future<Library> signedIn() async {
+      SharedPreferences.setMockInitialValues({});
+      final store = Library(await SharedPreferences.getInstance());
+      await store.replace(const [news], 'example.com', account: account);
+      await store.setBrowserOnStart(false);
+      await store.toggleFavorite(news);
+      return store;
+    }
+
+    testWidgets('a playlist without a login offers nothing to delete', (
+      tester,
+    ) async {
+      await openSettings(tester, IptvApp(library: await makeLibrary()));
+      expect(find.byKey(const Key('delete-account')), findsNothing);
+    });
+
+    testWidgets('the button is red and asks before it deletes', (tester) async {
+      final store = await signedIn();
+      await openSettings(tester, IptvApp(library: store));
+      final button = find.byKey(const Key('delete-account'));
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      final error = Theme.of(tester.element(button)).colorScheme.error;
+      expect(
+        tester
+            .widget<ButtonStyleButton>(button)
+            .style
+            ?.foregroundColor
+            ?.resolve({}),
+        error,
+      );
+
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete account?'), findsOneWidget);
+      // Cancel is where the remote starts, and keeps everything.
+      final cancel = find.descendant(
+        of: find.byType(AlertDialog).last,
+        matching: find.text('Cancel'),
+      );
+      expect(Focus.of(tester.element(cancel)).hasPrimaryFocus, isTrue);
+      await tester.tap(cancel);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete account?'), findsNothing);
+      expect(store.account, isNotNull);
+      expect(store.favorites, [news.url]);
+    });
+
+    testWidgets('deleting signs out, forgets the user and asks for a login', (
+      tester,
+    ) async {
+      final store = await signedIn();
+      await store.recordProgress(
+        news.url,
+        const Duration(minutes: 5),
+        const Duration(hours: 1),
+      );
+      final preferences = store.preferences;
+      // Someone else signed in on this device before keeps what is theirs.
+      await preferences.setString('u.other.favorites.v1', '[]');
+      expect(
+        preferences.getKeys().any((key) => key.startsWith('u.user.')),
+        isTrue,
+      );
+
+      await openSettings(tester, IptvApp(library: store));
+      await tester.ensureVisible(find.byKey(const Key('delete-account')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('delete-account')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirm-delete-account')));
+      await tester.pumpAndSettle();
+
+      expect(store.account, isNull);
+      expect(store.channels, isEmpty);
+      expect(store.favorites, isEmpty);
+      expect(preferences.getString('xtream.account'), isNull);
+      expect(
+        preferences.getKeys().where((key) => key.startsWith('u.user.')),
+        isEmpty,
+      );
+      expect(preferences.getString('u.other.favorites.v1'), '[]');
+      // Settings has gone, and the login a first run shows is up instead.
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Sign in and import'), findsOneWidget);
     });
   });
 }

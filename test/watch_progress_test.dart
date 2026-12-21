@@ -232,6 +232,36 @@ void main() {
     expect(store.isWatched('https://example.com/series/11.mkv'), isFalse);
   });
 
+  testWidgets('a film part-way through can be marked unwatched from In '
+      'Progress', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = Library(await SharedPreferences.getInstance());
+    const film = Channel(
+      name: 'Half Seen',
+      url: 'https://example.com/movie/half.mkv',
+      kind: MediaKind.movie,
+    );
+    await store.replace(const [film], 'Playlist');
+    await store.setBrowserOnStart(false);
+    await store.recordProgress(film.url, const Duration(minutes: 5), hour);
+    await tester.pumpWidget(IptvApp(library: store));
+    await tester.pumpAndSettle();
+    expect(find.text('IN PROGRESS', skipOffstage: false), findsOneWidget);
+
+    final card = find.byWidgetPredicate(
+      (widget) => widget is MediaCard && widget.channel.url == film.url,
+    );
+    await tester.longPress(card.first);
+    await tester.pumpAndSettle();
+    // Not finished, so it can be finished or forgotten.
+    expect(find.text('Mark as watched'), findsOneWidget);
+    await tester.tap(find.text('Mark as unwatched'));
+    await tester.pumpAndSettle();
+
+    expect(store.progressFor(film.url), isNull);
+    expect(find.text('IN PROGRESS', skipOffstage: false), findsNothing);
+  });
+
   testWidgets('a resume episode below the fold is scrolled to and focused', (
     tester,
   ) async {
@@ -718,7 +748,39 @@ void main() {
   });
 
   group('In Progress', () {
-    test('lists films past five per cent and short of watched', () async {
+    test('a film counts once more than a minute of it is watched', () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = Library(await SharedPreferences.getInstance());
+      const long = Channel(
+        name: 'Long Film',
+        url: 'https://example.com/movie/long.mkv',
+        kind: MediaKind.movie,
+      );
+      const short = Channel(
+        name: 'Short Film',
+        url: 'https://example.com/movie/short.mkv',
+        kind: MediaKind.movie,
+      );
+      await store.replace(const [long, short], 'Playlist');
+      // Five minutes is a twentieth of nothing much in a two-and-a-half hour
+      // film, and is still well past a change of mind.
+      await store.recordProgress(
+        long.url,
+        const Duration(minutes: 5),
+        const Duration(minutes: 150),
+      );
+      await store.recordProgress(
+        short.url,
+        const Duration(seconds: 50),
+        const Duration(minutes: 10),
+      );
+      expect(store.inProgress(MediaKind.movie).map((item) => item.url), [
+        long.url,
+      ]);
+      expect(store.inProgressAny().map((item) => item.url), [long.url]);
+    });
+
+    test('lists films past a minute and short of watched', () async {
       final store = await makeLibrary();
       const started = 'https://example.com/movie/7.mkv';
       const barely = 'https://example.com/movie/8.mkv';
@@ -729,8 +791,8 @@ void main() {
         Channel(name: 'Finished', url: finished, kind: MediaKind.movie),
       ], 'Test');
       await store.recordProgress(started, const Duration(minutes: 30), hour);
-      // Two minutes in is a title card and a change of mind, not progress.
-      await store.recordProgress(barely, const Duration(minutes: 2), hour);
+      // Under a minute in is a title card and a change of mind, not progress.
+      await store.recordProgress(barely, const Duration(seconds: 50), hour);
       await store.recordProgress(finished, const Duration(minutes: 55), hour);
 
       expect(store.inProgress(MediaKind.movie).map((channel) => channel.url), [
@@ -1466,6 +1528,51 @@ void main() {
       // The details stood down for the catalogue's own series list.
       expect(find.byKey(const Key('detail-back')), findsNothing);
       expect(focused(tester, episodeRow(3)), isTrue);
+    });
+
+    testWidgets('an episode far down a series, played from the home '
+        'details, ends on the next one in the list', (tester) async {
+      final store = await makeLibrary();
+      await store.rememberSeriesEpisodes(series.url, episodes(30));
+      await store.markManyWatched([
+        for (final episode in episodes(30).take(19)) episode.url,
+      ]);
+      PlaybackRequest? request;
+      await tester.binding.setSurfaceSize(const Size(1400, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        IptvApp(
+          library: store,
+          seriesLoader: (_, _) async => episodes(30),
+          playbackBuilder: (value) {
+            request = value;
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find.byWidgetPredicate(
+        (widget) => widget is MediaCard && widget.channel.url == series.url,
+        skipOffstage: false,
+      );
+      await tester.ensureVisible(card.first);
+      await tester.pumpAndSettle();
+      await tester.tap(card.first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('detail-back')), findsOneWidget);
+      // The details open on the episode to watch next, far down the list.
+      await tester.tap(episodeRow(20));
+      await tester.pumpAndSettle();
+
+      request!.onProgress(const Duration(minutes: 57), hour);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      // In the catalogue's list, scrolled down to the episode after it —
+      // not left at the head of the list with its back arrow focused.
+      expect(find.byKey(const Key('detail-back')), findsNothing);
+      expect(focused(tester, episodeRow(21)), isTrue);
     });
 
     testWidgets('leaving far enough in moves on to the next episode', (

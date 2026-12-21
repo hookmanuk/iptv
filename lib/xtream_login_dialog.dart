@@ -2,16 +2,27 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'xtream_api.dart';
 
+/// The provider's server, filled in for the viewer so only a username and
+/// password are needed. Empty leaves the field blank.
+const defaultXtreamServer = 'https://risetoday.xyz';
+
 class XtreamLoginDialog extends StatefulWidget {
-  const XtreamLoginDialog({super.key, this.loader});
+  const XtreamLoginDialog({
+    super.key,
+    this.loader,
+    this.server = defaultXtreamServer,
+  });
   final XtreamLoader? loader;
+
+  /// What the server field starts with; still editable.
+  final String server;
   @override
   State<XtreamLoginDialog> createState() => _XtreamLoginDialogState();
 }
 
 class _XtreamLoginDialogState extends State<XtreamLoginDialog> {
   final _form = GlobalKey<FormState>();
-  final _server = TextEditingController();
+  late final _server = TextEditingController(text: widget.server);
   final _username = TextEditingController();
   final _password = TextEditingController();
   http.Client? _client;
@@ -78,7 +89,7 @@ class _XtreamLoginDialogState extends State<XtreamLoginDialog> {
                 key: const Key('xtream-server'),
                 controller: _server,
                 enabled: !_busy,
-                autofocus: true,
+                autofocus: widget.server.isEmpty,
                 autocorrect: false,
                 enableSuggestions: false,
                 keyboardType: TextInputType.url,
@@ -101,6 +112,7 @@ class _XtreamLoginDialogState extends State<XtreamLoginDialog> {
                 key: const Key('xtream-username'),
                 controller: _username,
                 enabled: !_busy,
+                autofocus: widget.server.isNotEmpty,
                 autocorrect: false,
                 enableSuggestions: false,
                 textInputAction: TextInputAction.next,

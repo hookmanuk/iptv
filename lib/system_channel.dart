@@ -25,6 +25,11 @@ class SystemChannel {
   /// Overridable so tests can pretend to be on Android.
   static bool Function() isSupported = () => Platform.isAndroid;
 
+  /// Whether this is a desktop, kept to a mouse's compact cards until the
+  /// keyboard's arrows are used. Overridable so tests can be a television.
+  static bool Function() isDesktop = () =>
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
   /// Whether the viewer is holding this device rather than pointing a remote
   /// at it: a phone or tablet, as against a television box or a desktop with a
   /// mouse. Touch has no hover, so a list row there has to show its details

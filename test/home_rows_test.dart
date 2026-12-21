@@ -5,6 +5,7 @@ import 'package:iptv/channel.dart';
 import 'package:iptv/library.dart';
 import 'package:iptv/main.dart';
 import 'package:iptv/media_card.dart';
+import 'package:iptv/system_channel.dart';
 import 'package:iptv/tmdb_api.dart';
 import 'package:iptv/tmdb_recommendations.dart';
 import 'package:iptv/xtream_api.dart';
@@ -13,6 +14,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// The home screen: one horizontally scrolling row per list, filtered as a
 /// whole by the kind switch above them.
 void main() {
+  final desktop = SystemChannel.isDesktop;
+  final handheld = SystemChannel.isHandheld;
+
   /// A widget test's clock does not drive a real isolate, so the
   /// recommendation matching runs here for the duration of one.
   void matchOnThisIsolate() {
@@ -80,7 +84,20 @@ void main() {
     password: 'pass',
   );
 
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    // Each test answers for itself: a remembered answer belongs to the clock
+    // of the test that first asked, and never arrives in the next one.
+    SystemChannel.isHandheld = () async => false;
+  });
+  tearDown(() {
+    SystemChannel.isDesktop = desktop;
+    SystemChannel.isHandheld = handheld;
+  });
+
+  /// Lays the rows out for a television's remote, whatever runs the test: a
+  /// desktop keeps a mouse's compact cards until the arrows are used.
+  void asTelevision() => SystemChannel.isDesktop = () => false;
 
   Future<Library> libraryWith() async {
     final store = Library(await SharedPreferences.getInstance());
@@ -248,6 +265,7 @@ void main() {
     tester,
   ) async {
     matchOnThisIsolate();
+    asTelevision();
     final store = await libraryWith();
     await store.markWatched(seedFilm.url);
     await store.markWatched(seedDocumentary.url);
@@ -310,8 +328,16 @@ void main() {
         const ValueKey('card-${'https://example.com/series/12'}'),
       ),
     );
+    // Returned to, the card is the expanded lead. Its small self waits
+    // beneath only until the backdrop arrives, and says nothing of this.
     expect(
-      find.descendant(of: seriesCard, matching: find.text('Comedy')),
+      find.descendant(
+        of: find.descendant(
+          of: seriesCard,
+          matching: find.byKey(const ValueKey('expanded')),
+        ),
+        matching: find.text('Comedy'),
+      ),
       findsNothing,
     );
   });
@@ -615,8 +641,9 @@ void main() {
     await tester.pumpAndSettle();
 
     // The details take the screen: what the film is, and the one thing to do
-    // with it, ready for the remote's OK button.
-    expect(rowTitled('TRENDING MOVIES'), findsNothing);
+    // with it, ready for the remote's OK button. The rows are kept, hidden,
+    // beneath them for a quick way back.
+    expect(find.text('TRENDING MOVIES'), findsNothing);
     expect(find.text('MOVIE INFO'), findsOneWidget);
     expect(find.text(film.name), findsWidgets);
     expect(find.text('All about ${film.name}.'), findsOneWidget);
@@ -684,11 +711,28 @@ void main() {
     expect(find.byTooltip('Close player'), findsOneWidget);
     await tester.tap(find.byTooltip('Close player'));
     await tester.pumpAndSettle();
-    expect(find.text('SERIES INFO'), findsOneWidget);
+    // Back on the series' episodes, at the one just played.
+    final episode = find.byKey(
+      const ValueKey('channel-${'https://example.com/series/10.mkv'}'),
+    );
+    expect(episode, findsOneWidget);
+    expect(find.text('EPISODE INFO'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('detail-back')));
+    // Past the guard that keeps the press which closed the player from
+    // leaving the list as well.
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 800)),
+    );
+    // Back leaves the episodes for the catalogue, open on the series, and
+    // then the catalogue for the rows.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(episode, findsNothing);
+    expect(find.text('SERIES INFO'), findsOneWidget);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('SERIES INFO'), findsNothing);
+    expect(find.byKey(const Key('browser-close')), findsNothing);
     expect(rowTitled('FAVOURITE CHANNELS'), findsOneWidget);
   });
 
@@ -781,6 +825,7 @@ void main() {
     tester,
   ) async {
     matchOnThisIsolate();
+    asTelevision();
     final store = await longRowLibrary();
     await tester.binding.setSurfaceSize(const Size(1200, 900));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -800,7 +845,13 @@ void main() {
       greaterThan(tester.getSize(next).width),
     );
     expect(
-      find.descendant(of: first, matching: find.text('Film 8')),
+      find.descendant(
+        of: find.descendant(
+          of: first,
+          matching: find.byKey(const ValueKey('expanded')),
+        ),
+        matching: find.text('Film 8'),
+      ),
       findsOneWidget,
     );
     final synopsis = tester.widget<Text>(
@@ -818,13 +869,20 @@ void main() {
       greaterThan(tester.getSize(first).width),
     );
     expect(
-      find.descendant(of: next, matching: find.text('Film 7')),
+      find.descendant(
+        of: find.descendant(
+          of: next,
+          matching: find.byKey(const ValueKey('expanded')),
+        ),
+        matching: find.text('Film 7'),
+      ),
       findsOneWidget,
     );
   });
 
   testWidgets('live rows keep compact cards', (tester) async {
     matchOnThisIsolate();
+    asTelevision();
     final store = await libraryWith();
     await store.toggleFavorite(live);
     await tester.binding.setSurfaceSize(const Size(1200, 900));
