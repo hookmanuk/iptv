@@ -26,7 +26,19 @@ jobs:
 
       - run: flutter test
 
-      - run: flutter build macos --release
+      # tmdb.env stays out of git, so TMDB's keys come from the repository's
+      # Actions secrets instead, as build-time defines the app reads too.
+      - name: Build
+        env:
+          TMDB_READ_ACCESS_TOKEN: ${{ secrets.TMDB_READ_ACCESS_TOKEN }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          if [ -z "$TMDB_READ_ACCESS_TOKEN$TMDB_API_KEY" ]; then
+            echo "::warning::No TMDB secrets set: trending, recommendations and details will be missing."
+          fi
+          flutter build macos --release \
+            --dart-define=TMDB_READ_ACCESS_TOKEN="$TMDB_READ_ACCESS_TOKEN" \
+            --dart-define=TMDB_API_KEY="$TMDB_API_KEY"
 
       # ditto keeps the bundle's symlinks and permissions, which a plain zip
       # breaks, leaving an app that will not open.
